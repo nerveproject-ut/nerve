@@ -185,11 +185,16 @@ class v8DistanceDetectionLoss:
         # Initialize with -1.0 (invalid marker)
         out = torch.full((batch_size, max_gt), -1.0, device=self.device)
         
-        for j in range(batch_size):
-            matches = batch_idx == j
-            n = matches.sum()
-            if n:
-                out[j, :n] = distances[matches]
+        if distances.numel():
+            # Slot of every target within its image, in the order the targets come: the same layout as
+            # preprocess() gives the boxes
+            img = batch_idx.view(-1).long()
+            order = torch.argsort(img, stable=True)
+            counts = torch.bincount(img, minlength=batch_size)
+            starts = torch.cumsum(counts, 0) - counts
+            slot = torch.empty_like(img)
+            slot[order] = torch.arange(img.numel(), device=img.device) - starts[img[order]]
+            out[img, slot] = distances.view(-1).to(out.dtype)
         
         return out
     
@@ -223,8 +228,6 @@ class v8DistanceDetectionLoss:
         if not fg_mask.any():
             return torch.tensor(0.0, device=dist_preds.device, dtype=dist_preds.dtype)
         
-        batch_size = dist_preds.shape[0]
-        
         # Select foreground distance predictions using boolean mask
         # fg_mask: [B, num_anchors], dist_preds: [B, num_anchors, nbins]
         dist_pred_fg = dist_preds[fg_mask]  # [num_fg, nbins]
@@ -234,29 +237,12 @@ class v8DistanceDetectionLoss:
         # fg_mask selects which anchors are foreground
         matched_gt_inds_fg = matched_gt_inds[fg_mask]  # [num_fg]
         
-        # Build the matched distance targets by gathering from target_distances
-        # We need to handle the batch dimension properly
-        matched_distances = []
-        fg_per_image = fg_mask.sum(dim=1)  # [B] - number of foreground per image
-        
-        offset = 0
-        for b in range(batch_size):
-            num_fg = int(fg_per_image[b])
-            if num_fg > 0:
-                # Get the GT indices for this image's foreground anchors
-                gt_inds = matched_gt_inds_fg[offset:offset + num_fg]
-                # Clamp indices to valid range (in case of padding)
-                max_gt = target_distances.shape[1]
-                gt_inds = torch.clamp(gt_inds, 0, max_gt - 1)
-                # Get the corresponding distances
-                img_distances = target_distances[b][gt_inds]
-                matched_distances.append(img_distances)
-                offset += num_fg
-        
-        if len(matched_distances) == 0:
-            return torch.tensor(0.0, device=dist_preds.device, dtype=dist_preds.dtype)
-        
-        matched_distances = torch.cat(matched_distances, dim=0)  # [num_fg]
+        # Build the matched distance targets by gathering from target_distances: the image of every
+        # foreground anchor (same row-major order as dist_preds[fg_mask]) and its GT index, clamped
+        # to the valid range in case of padding
+        img_fg = fg_mask.nonzero(as_tuple=True)[0]  # [num_fg]
+        gt_inds = torch.clamp(matched_gt_inds_fg, 0, target_distances.shape[1] - 1)
+        matched_distances = target_distances[img_fg, gt_inds]  # [num_fg]
         
         # Filter out invalid distances (marked as -1.0 or negative)
         valid_mask = matched_distances >= 0.0

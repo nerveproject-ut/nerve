@@ -114,6 +114,7 @@ def parse_opt(known=False):
     parser.add_argument('--suppress',  type=float, default=0.0)  
     parser.add_argument('--positive',  type=float, default=0.0)  
     parser.add_argument('--zoom_out',  type=float, default=0.0)  
+    parser.add_argument('--event_channels', type=int, default=None, help='Polarity augmentations act on the first N channels only (the events; None=all)')
     parser.add_argument('--max_zoom_out_factor',  type=float, default=2.0)  
     parser.add_argument('--min_zoom_out_factor',  type=float, default=1.0)  
     # Distance estimation arguments
@@ -193,6 +194,7 @@ def build_overrides_from_args(args):
     overrides["suppress"] = args.suppress
     overrides["positive"] = args.positive
     overrides["zoom_out"] = args.zoom_out
+    overrides["event_channels"] = args.event_channels
     overrides["max_zoom_out_factor"] = args.max_zoom_out_factor
     overrides["min_zoom_out_factor"] = args.min_zoom_out_factor
 
@@ -290,7 +292,8 @@ class EventVideoYOLOv8DetectionTrainer(BaseTrainer):
             "positive": getattr(self.args, 'positive', 0.0),
             "zoom_out": getattr(self.args, 'zoom_out', 0.0),
             "max_zoom_out_factor": getattr(self.args, 'max_zoom_out_factor', 2.0),
-            "min_zoom_out_factor": getattr(self.args, 'min_zoom_out_factor', 1.0)
+            "min_zoom_out_factor": getattr(self.args, 'min_zoom_out_factor', 1.0),
+            "event_channels": getattr(self.args, 'event_channels', None)
         }
         
         # Dirs

@@ -114,7 +114,7 @@ class CriterionAll(nn.Module):
         pixel_nums = []
         tot_pixels = 0
         for i in range(num_classes):
-            pixel_num_of_cls_i = np.sum(masks_label == i).astype(np.float)
+            pixel_num_of_cls_i = np.sum(masks_label == i).astype(float)
             pixel_nums.append(pixel_num_of_cls_i)
             tot_pixels += pixel_num_of_cls_i
         weights = []
@@ -122,7 +122,7 @@ class CriterionAll(nn.Module):
             weights.append(
                 (tot_pixels - pixel_nums[i]) / tot_pixels / (num_classes - 1)
             )
-        weights = np.array(weights, dtype=np.float)
+        weights = np.array(weights, dtype=float)
         # weights = torch.from_numpy(weights).float().to(masks.device)
         return weights
 

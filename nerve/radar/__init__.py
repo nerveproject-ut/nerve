@@ -6,15 +6,17 @@ Backends are registered via :func:`register_backend` and retrieved with
 module performs a one-time auto-discovery of any bundled backends whose
 dependencies are available.
 
-Two backends are bundled:
+One backend is bundled:
 
 * :class:`nerve.radar.cached_backend.CachedBackend` -- always available;
   reads precomputed point clouds and Range-Doppler maps from a
   ``radar_cache.h5`` file.  Built once with
   ``nerve precompute-radar-cache``.
-* :class:`nerve.radar.pycore_backend.PyCoreBackend` -- reads raw TI
-  AWR1443 recordings via a proprietary DSP library; only registered if
-  that library is installed.
+
+Source backends that read raw radar recordings are not bundled.  If an
+optional module ``nerve.radar.local_backends`` exists, it is imported
+during auto-discovery so it can call :func:`register_backend` for any
+locally installed source backends.
 
 Auto-discovery registers ``cached`` first so that
 :func:`open_recording` (and :func:`get_backend` with no name) prefers a
@@ -84,8 +86,7 @@ def _autodiscover() -> None:
         pass
 
     try:
-        from nerve.radar.pycore_backend import PyCoreBackend  # noqa: F811
-        register_backend("pycore", PyCoreBackend)
+        import nerve.radar.local_backends  # noqa: F401
     except Exception:
         pass
 

@@ -54,7 +54,7 @@ def main():
         '--input',
         type=str,
         required=True,
-        help='Path to PEGMA output directory (containing coco_labels/)'
+        help='Path to NERVE output directory (containing coco_labels/)'
     )
     parser.add_argument(
         '--splits',

@@ -100,7 +100,8 @@ def make_parser():
     return parser
 
 
-@logger.catch
+# reraise: log the traceback and still exit non-zero, so callers (nerve train) see the failure
+@logger.catch(reraise=True)
 def main(exp: Exp, args):
     if exp.seed is not None:
         random.seed(exp.seed)
@@ -126,6 +127,8 @@ if __name__ == "__main__":
     args = make_parser().parse_args()
     exp = get_exp(args.exp_file, args.name)
     exp.merge(args.opts)
+    if isinstance(exp.seed, str):  # opts are strings and the exp's seed defaults to None
+        exp.seed = int(exp.seed)
     check_exp_value(exp)
 
     if not args.experiment_name:

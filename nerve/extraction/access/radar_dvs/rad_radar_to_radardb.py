@@ -9,6 +9,13 @@ extracts the DVS events; this companion script extracts the **radar**
 frames and writes them in the radardb HDF5 layout that the DSP pipeline
 expects.
 
+Frames are placed in time by their own timestamps (the recording host's
+local time of day) and written with Unix timestamps; ``convert`` keeps only
+the frames captured while its .rad file was recorded.  To collect every
+frame captured during a recording, scan all .rad files of that day with
+``scan_rad`` and write the selection with ``load_frames`` and
+``write_radardb``.
+
 Output structure::
 
     <output_dir>/
@@ -32,21 +39,28 @@ Usage::
 """
 
 import argparse
+import contextlib
+import io
 import os
+import struct
 import sys
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from xml.dom.minidom import getDOMImplementation
+from zoneinfo import ZoneInfo
 
 import h5py
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from rad_file_parser import RadarFileParser
+from rad_file_parser import FileHeader, RadarFrame
 
 
 HARDWARE_ID = "infineon_p2g"
 HDF5_GROUP_PATH = "radar/dataset_1"
+# Time zone of the recording host, whose local time of day stamps the radar frames.
+DEFAULT_TIMEZONE = "Europe/Amsterdam"
+_TLV = struct.Struct("<4sI")
 
 # Fields that InfineonConfiguration.__slots__ accepts.
 # See the Infineon radar driver's configuration module for the full list.
@@ -161,7 +175,7 @@ def _reshape_td_matrix(td_matrix, frame_info):
     return out
 
 
-def _write_hdf5(output_dir, radar_frames, frame_info, config):
+def _write_hdf5(output_dir, radar_frames, frame_info, config, timestamps):
     """Write radar/dataset_1 group into data.h5."""
     capture_dir = output_dir / "captured_data" / "set000"
     capture_dir.mkdir(parents=True, exist_ok=True)
@@ -194,7 +208,7 @@ def _write_hdf5(output_dir, radar_frames, frame_info, config):
 
         for i, rf in enumerate(radar_frames):
             ds_data[i] = _reshape_td_matrix(rf.td_matrix, frame_info)
-            ds_ts[i] = float(rf.timestamps[0])
+            ds_ts[i] = float(timestamps[i])
             ds_seq[i] = i
             ds_valid[i] = 1
 
@@ -334,8 +348,96 @@ def _write_recording_xml(output_dir, start_time_str, end_time_str):
         sc_doc.writexml(f, addindent="    ", newl="\n", encoding="utf-8")
 
 
-def convert(input_path, output_dir, frame_period=None, verbose=True):
-    """Convert a .rad file's Infineon radar data to radardb format.
+def scan_rad(input_path):
+    """Index a .rad file without decoding its radar frames.
+
+    Returns
+    -------
+    dict with
+        ``header``      the raw file header (identical for files of one radar setup)
+        ``frame_info``  the parsed header
+        ``records``     ``(offset, length, device_time)`` per radar frame, where
+                        ``device_time`` is the frame's own timestamp in seconds
+                        since local midnight
+        ``window``      Unix times of the first and last DVS trigger, which
+                        bracket the recording (``None`` without triggers)
+    """
+    records, triggers = [], []
+    with open(input_path, "rb") as f:
+        tag, length = _TLV.unpack(f.read(_TLV.size))
+        if tag != b"radr":
+            raise ValueError(f"{input_path}: no .rad header found")
+        header = f.read(length)
+        frame_info = FileHeader(header).frame_info
+        n = frame_info.num_chirps_per_frame if frame_info.with_timestamps_per_chirp else 1
+        while True:
+            head = f.read(_TLV.size)
+            if len(head) < _TLV.size:
+                break
+            tag, length = _TLV.unpack(head)
+            pos = f.tell()
+            if tag == b"rafd":
+                # seconds for each stamp, then nanoseconds; the first stamp dates the frame
+                stamps = np.frombuffer(f.read(8 * n), dtype="<u4")
+                records.append((pos, length, float(stamps[0]) + float(stamps[n]) / 1000000000))
+            elif tag == b"potr":
+                # DVS trigger: device timestamp, host receive time (us since the epoch), flags
+                triggers.append(struct.unpack_from("<q", f.read(16), 8)[0] / 1e6)
+            f.seek(pos + length)
+    window = (triggers[0], triggers[-1]) if triggers else None
+    return {"header": header, "frame_info": frame_info, "records": records, "window": window}
+
+
+def device_to_unix(device_times, near, tz=DEFAULT_TIMEZONE):
+    """Unix times of frame timestamps (local time of day) on the day of Unix time ``near``."""
+    zone = ZoneInfo(tz)
+    day = datetime.fromtimestamp(near, zone)
+    midnight = datetime(day.year, day.month, day.day, tzinfo=zone).timestamp()
+    return midnight + np.asarray(device_times, dtype=np.float64)
+
+
+def nominal_frame_period(times):
+    """Median spacing of consecutive frames (robust to dropped frames), or None."""
+    d = np.diff(np.sort(np.asarray(times, dtype=np.float64)))
+    d = d[d > 0]
+    return float(np.median(d)) if len(d) else None
+
+
+def load_frames(input_path, records, frame_info):
+    """Decode the radar frames of ``scan_rad`` records."""
+    frames = []
+    with open(input_path, "rb") as f, contextlib.redirect_stdout(io.StringIO()):  # the parser prints every frame
+        for offset, length, *_ in records:
+            f.seek(offset)
+            frames.append(RadarFrame(f.read(length), frame_info))
+    return frames
+
+
+def write_radardb(output_dir, radar_frames, frame_info, timestamps, frame_period=None, tz=DEFAULT_TIMEZONE):
+    """Write radar frames with their Unix ``timestamps`` as a radardb recording.
+
+    Returns the shape of the written data array.
+    """
+    output_dir = Path(output_dir)
+    config = _build_infineon_config(frame_info, len(radar_frames), frame_period)
+    zone = ZoneInfo(tz)
+    # local time without offset, as in the TI recordings
+    start_str, end_str = (
+        datetime.fromtimestamp(float(t), zone).replace(tzinfo=None).isoformat(timespec="microseconds")
+        for t in (timestamps[0], timestamps[-1])
+    )
+    _, h5_shape = _write_hdf5(output_dir, radar_frames, frame_info, config, timestamps)
+    _write_device_xml(output_dir, config, h5_shape, start_str)
+    _write_recording_xml(output_dir, start_str, end_str)
+    return h5_shape
+
+
+def convert(input_path, output_dir, frame_period=None, verbose=True, tz=DEFAULT_TIMEZONE):
+    """Convert the Infineon frames captured during a .rad recording to radardb format.
+
+    Only frames whose own timestamps fall between the first and last DVS
+    trigger of the file are written (see the module docstring); frames of this
+    recording that were stored in later .rad files are not collected.
 
     Parameters
     ----------
@@ -344,74 +446,52 @@ def convert(input_path, output_dir, frame_period=None, verbose=True):
     output_dir : str or Path
         Destination directory for the radardb recording.
     frame_period : float or None
-        Override for frame period (seconds).  If *None*, estimated from
-        timestamps in the file.
+        Override for frame period (seconds).  If *None*, the median spacing
+        of the frames in the file.
     verbose : bool
         Print progress information.
+    tz : str
+        Time zone of the recording host clock.
 
     Returns
     -------
     output_dir : Path
         The directory containing ``recording.xml``.
     num_frames : int
-        Number of radar frames written.
+        Number of radar frames written (0: none was captured during the
+        recording, and nothing is written).
     """
     input_path = Path(input_path)
     output_dir = Path(output_dir)
 
+    scan = scan_rad(input_path)
+    records, frame_info = scan["records"], scan["frame_info"]
     if verbose:
-        print(f"Parsing {input_path} ...")
+        print(f"{input_path}: {len(records)} radar frames, TX={frame_info.num_tx_antennas} "
+              f"RX={frame_info.num_rx_antennas} chirps={frame_info.num_chirps_per_frame} "
+              f"samples={frame_info.num_samples_per_chirp} complex={frame_info.with_complex_samples}")
+    if not records:
+        return output_dir, 0
+    if scan["window"] is None:
+        raise ValueError(f"{input_path}: no DVS triggers, so the recording time is unknown")
 
-    parser = RadarFileParser(str(input_path), read_radar=True, read_dvs=False)
-    radar_frames = parser.radar_frames
-    frame_info = parser._frame_info
-
-    if len(radar_frames) == 0:
-        print("No radar frames found in the .rad file.")
+    device_times = [r[2] for r in records]
+    times = device_to_unix(device_times, scan["window"][0], tz)
+    keep = np.flatnonzero((times >= scan["window"][0]) & (times <= scan["window"][1]))
+    if frame_period is None:
+        frame_period = nominal_frame_period(device_times)
+    if verbose:
+        print(f"  {len(keep)} frames captured during this recording"
+              + (f", frame period {frame_period * 1000:.1f} ms" if frame_period else ""))
+    if len(keep) == 0:
         return output_dir, 0
 
+    frames = load_frames(input_path, [records[i] for i in keep], frame_info)
+    h5_shape = write_radardb(output_dir, frames, frame_info, times[keep], frame_period, tz)
     if verbose:
-        print(f"  Found {len(radar_frames)} radar frames")
-        print(f"  TX={frame_info.num_tx_antennas}  RX={frame_info.num_rx_antennas}  "
-              f"chirps={frame_info.num_chirps_per_frame}  samples={frame_info.num_samples_per_chirp}  "
-              f"complex={frame_info.with_complex_samples}")
-
-    # Estimate frame period from timestamps if not provided
-    if frame_period is None and len(radar_frames) >= 2:
-        t0 = float(radar_frames[0].timestamps[0])
-        t1 = float(radar_frames[-1].timestamps[0])
-        frame_period = (t1 - t0) / (len(radar_frames) - 1)
-        if verbose:
-            print(f"  Estimated frame period: {frame_period*1000:.1f} ms")
-
-    config = _build_infineon_config(frame_info, len(radar_frames), frame_period)
-
-    # Timestamps for XML
-    t_start = float(radar_frames[0].timestamps[0])
-    t_end = float(radar_frames[-1].timestamps[0])
-    start_dt = datetime.fromtimestamp(t_start, tz=timezone.utc)
-    end_dt = datetime.fromtimestamp(t_end, tz=timezone.utc)
-    start_str = start_dt.strftime("%Y-%m-%dT%H:%M:%S.%f")
-    end_str = end_dt.strftime("%Y-%m-%dT%H:%M:%S.%f")
-
-    if verbose:
-        print(f"Writing HDF5 to {output_dir} ...")
-
-    h5_path, h5_shape = _write_hdf5(output_dir, radar_frames, frame_info, config)
-
-    if verbose:
-        print(f"  HDF5 data shape: {h5_shape}")
-        print(f"Writing XML metadata ...")
-
-    _write_device_xml(output_dir, config, h5_shape, start_str)
-    _write_recording_xml(output_dir, start_str, end_str)
-
-    if verbose:
-        print(f"Done. radardb recording written to: {output_dir}")
-        print(f"  {len(radar_frames)} frames, "
-              f"covering {t_end - t_start:.1f}s")
-
-    return output_dir, len(radar_frames)
+        print(f"  wrote {output_dir}: data {h5_shape}, "
+              f"{times[keep[-1]] - times[keep[0]]:.1f} s from the first to the last frame")
+    return output_dir, len(keep)
 
 
 def main():
@@ -434,6 +514,10 @@ def main():
              "if not provided)",
     )
     parser.add_argument(
+        "--timezone", default=DEFAULT_TIMEZONE,
+        help="Time zone of the recording host clock",
+    )
+    parser.add_argument(
         "-q", "--quiet", action="store_true",
         help="Suppress progress output",
     )
@@ -444,6 +528,7 @@ def main():
         output_dir=args.output,
         frame_period=args.frame_period,
         verbose=not args.quiet,
+        tz=args.timezone,
     )
 
 

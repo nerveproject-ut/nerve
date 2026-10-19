@@ -3,22 +3,22 @@ Cached radar backend that reads precomputed point clouds and Range-Doppler
 maps from an HDF5 file produced by :func:`nerve.radar.cache.build_cache`.
 
 This backend lets users generate datasets without needing the proprietary
-DSP library normally required by an active radar backend (e.g. PyCore).
+DSP library normally required by a source radar backend.
 The cache is produced once on a machine that does have the DSP library,
 then shipped alongside the raw recording (or distributed independently).
 
-Cache layout (``radar_cache.h5`` inside ``<session>/ti_radar/``)::
+Cache layout (``radar_cache.h5`` inside ``<session>/ti_radar/``; the Infineon radar is raw data only)::
 
     /                                   (file root, attrs below)
         attrs:
             format_version   : int   (e.g. 1)
             num_frames       : int
             frame_period_s   : float
-            point_cloud_dim  : int   (D in (N, D), usually 5)
-            source_backend   : str   (e.g. "pycore", traceability)
+            point_cloud_dim  : int   (D in (N, D); 6 = x, y, z, vx, vy, vz)
+            source_backend   : str   (name of the source backend, traceability)
     /point_clouds/
         <frame_idx_zfill_10> : float32 (N, D), one dataset per frame
-    /range_doppler           : float32 (num_frames, R, D), gzip, optional
+    /range_doppler           : float32 (num_frames, range_bins, doppler_bins), optional
 
 The Range-Doppler dataset is optional: a cache built with ``--no-fft``
 omits it, in which case :meth:`get_range_doppler` returns an empty array.
@@ -86,8 +86,7 @@ class CachedBackend(RadarBackend):
                 f"No radar cache found at {cache_path}.\n"
                 f"Either generate one with "
                 f"`nerve precompute-radar-cache <session>` (requires a "
-                f"backend that can read the raw radar recording, e.g. "
-                f"pycore), or have the dataset authors ship one alongside "
+                f"backend that can read the raw radar recording), or have the dataset authors ship one alongside "
                 f"the session."
             )
 

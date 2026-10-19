@@ -22,7 +22,7 @@ import importlib.util
 
 # Add current directory to path
 
-from yolov8_distance_trainer import DistanceDetectionTrainer
+from nerve.training.yolov8_distance_trainer import DistanceDetectionTrainer
 
 
 def import_exp_from_file(exp_file):
@@ -38,10 +38,6 @@ def import_exp_from_file(exp_file):
     exp_file = Path(exp_file)
     if not exp_file.exists():
         raise FileNotFoundError(f"Experiment file not found: {exp_file}")
-    
-    # Add the experiment file's directory to sys.path temporarily
-    exp_dir = str(exp_file.parent.absolute())
-    if exp_dir not in sys.path:
     
     # Load module from file
     spec = importlib.util.spec_from_file_location("exp_module", exp_file)
@@ -136,6 +132,12 @@ def parse_args():
         action='store_true',
         help='Save results to JSON file'
     )
+    parser.add_argument(
+        '--name',
+        type=str,
+        default=None,
+        help='Run name: outputs go to <project>/<name>_eval_<split> (default: the experiment name)'
+    )
     
     return parser.parse_args()
 
@@ -184,7 +186,12 @@ def main():
     
     if args.save_json:
         config['save_json'] = True
-    
+
+    # Write evaluation outputs to <project>/<name>_eval_<split> instead of creating a new,
+    # numbered training run directory next to the trained model
+    config['name'] = f"{args.name or config.get('name') or 'exp'}_eval_{config['split']}"
+    config['exist_ok'] = True
+
     print(f"\nModel: {args.checkpoint}")
     print(f"Confidence threshold: {args.conf}")
     print(f"IoU threshold: {args.iou}")
@@ -193,20 +200,37 @@ def main():
     print("\nStarting evaluation...")
     print("="*70)
     
-    # Create trainer and run validation
+    # Ultralytics trainers have no val() and always validate on data['val'], so build
+    # the model and the requested split explicitly and run the trainer's own validator.
+    import torch
+    from ultralytics.data import build_dataloader
+
+    config['model'] = exp.model
     trainer = DistanceDetectionTrainer(overrides=config)
-    
+    trainer.model = trainer.get_model(cfg=exp.model, weights=None, verbose=False)
+    ckpt = torch.load(args.checkpoint, map_location='cpu', weights_only=False)
+    weights = ckpt.get('ema') or ckpt.get('model')
+    trainer.model.load_state_dict(weights if isinstance(weights, dict) else weights.float().state_dict())
+    trainer.model.args = trainer.args
+    trainer.model.eval()
+
+    split = config['split']
+    dataset = trainer.build_dataset(trainer.data[split], mode=split, batch=args.batch_size)
+    trainer.test_loader = build_dataloader(dataset, args.batch_size, args.workers, shuffle=False, rank=-1)
+    validator = trainer.get_validator()
+
     try:
-        results = trainer.val()
+        results = validator(model=trainer.model)
         
         print("\n" + "="*70)
         print("Evaluation completed successfully!")
         print("="*70)
         
         # Print results
-        if hasattr(results, 'results_dict'):
+        results_dict = results.results_dict if hasattr(results, 'results_dict') else results
+        if isinstance(results_dict, dict):
             print("\nResults:")
-            for key, value in results.results_dict.items():
+            for key, value in results_dict.items():
                 print(f"  {key}: {value}")
         
         return results

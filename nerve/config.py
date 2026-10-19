@@ -13,14 +13,15 @@ import os
 from pathlib import Path
 from typing import Optional, Union
 
-ARTICLE_UUID = "c7edd728-fc40-4890-88f6-a71b171851dd"
-PRIVATE_LINK = "BaEVPhT4moLWOb77YHjr8lzQlaF2F1vG441wRd3i7ek"
+ARTICLE_UUID = "e469fc4b-c27e-4c54-983f-9fc5917f2b4b"
+PRIVATE_LINK = "P__tQrgzZrxjxOrW-m8z5aanY6Ty9r8440mntZGDj20"
 BASE_URL = "https://data.4tu.nl"
 FILE_URL_TEMPLATE = f"{BASE_URL}/file/{ARTICLE_UUID}/{{file_uuid}}"
 REFERER = f"{BASE_URL}/private_datasets/{PRIVATE_LINK}"
 DATASET_PAGE_URL = f"{BASE_URL}/private_datasets/{PRIVATE_LINK}"
 
 DEFAULT_DATA_ROOT = Path.home() / ".nerve" / "data"
+DEFAULT_PRETRAINED_DIR = Path.home() / ".nerve" / "pretrained"
 
 
 def get_data_root(override: Optional[Union[str, Path]] = None) -> Path:
@@ -40,3 +41,13 @@ def get_data_root(override: Optional[Union[str, Path]] = None) -> Path:
         return Path(env).expanduser().resolve()
 
     return DEFAULT_DATA_ROOT.expanduser().resolve()
+
+
+def get_pretrained_dir(override: Optional[Union[str, Path]] = None) -> Path:
+    """Folder for downloaded pretrained weights: the argument, else $NERVE_PRETRAINED, else ~/.nerve/pretrained/."""
+    if override is not None:
+        return Path(override).expanduser().resolve()
+    env = os.environ.get("NERVE_PRETRAINED")
+    if env:
+        return Path(env).expanduser().resolve()
+    return DEFAULT_PRETRAINED_DIR

@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 # coding:utf-8
 """
-YOLOX Distance Estimation experiment for PEGMA datasets.
+YOLOX Distance Estimation experiment for NERVE datasets.
 Based on the original exp__dist__radar.py implementation.
 
 Supports radar fusion and distance estimation.
 
 Usage:
     # Distance estimation (from yoloX directory)
-    python tools/train.py -f exps/pegma/yolox_nano_pegma_distance.py -d 0 -b 16
+    python tools/train.py -f ../yolox_exps/yolox_distance.py -d 0 -b 16
     
-    # Or via unified trainer (from deep directory)
-    python train.py -f experiments/templates/my_yolox_distance.py
+    # Or via the NERVE trainer (from the repository root)
+    nerve train --config nerve/training/experiments/templates/yolox_distance.py
 """
 
 import os
@@ -33,7 +33,7 @@ try:
 except ImportError:
     HAS_DISTANCE_EVALUATOR = False
 
-from nerve.training.yolox_exps.pegma_dataset import PEGMADataset
+from nerve.training.yolox_exps.nerve_dataset import NERVEDataset
 
 from yolox.data.datasets.mosaicdetection_distance import MosaicDetectionWithDistance
 from yolox.data import YoloBatchSampler, DataPrefetcher, InfiniteSampler, worker_init_reset_seed
@@ -41,7 +41,7 @@ from yolox.data import YoloBatchSampler, DataPrefetcher, InfiniteSampler, worker
 
 class Exp(BaseExp):
     """
-    YOLOX distance estimation experiment for PEGMA datasets.
+    YOLOX distance estimation experiment for NERVE datasets.
     Parameters matched to original exp__dist__radar.py implementation.
     """
     
@@ -49,7 +49,7 @@ class Exp(BaseExp):
         super(Exp, self).__init__()
         
         # DATASET CONFIGURATION
-        # Path to PEGMA distance dataset root
+        # Path to NERVE distance dataset root
         self.data_dir = "/scratch-shared/tmp.8EGdXT6jjc/yolox_yolov8_distance_shist"
         
         # Source name (folder containing images: davis, prophesee, etc.)
@@ -98,7 +98,7 @@ class Exp(BaseExp):
         # EVALUATION CONFIG
         # For visualization: use higher threshold to reduce false positives
         # For AP calculation: COCO evaluation uses all predictions sorted by confidence
-        self.test_conf = 0.25  # Increased from 0.01 - reduces visual false positives
+        self.test_conf = 0.01  # detections below it are dropped before AP is computed
         self.nmsthre = 0.65
         
         # RADAR/DISTANCE SETTINGS
@@ -178,10 +178,21 @@ class Exp(BaseExp):
         self.model.head.use_l1 = self.use_l1_loss
         self.model.train()
         return self.model
-    
+
+    def preprocess(self, inputs, targets, tsize):
+        """Multi-scale resize. Labels are [cls, cx, cy, w, h, distance]: the base class scales
+        columns 1::2 and 2::2, which would also multiply the distance by the x scale."""
+        scale_y = tsize[0] / self.input_size[0]
+        scale_x = tsize[1] / self.input_size[1]
+        if scale_x != 1 or scale_y != 1:
+            inputs = nn.functional.interpolate(inputs, size=tsize, mode="bilinear", align_corners=False)
+            targets[..., 1:5:2] = targets[..., 1:5:2] * scale_x
+            targets[..., 2:5:2] = targets[..., 2:5:2] * scale_y
+        return inputs, targets
+
     def get_dataset(self, cache: bool = False, cache_type: str = "ram"):
-        """Get PEGMA training dataset with distance labels."""
-        return PEGMADataset(
+        """Get NERVE training dataset with distance labels."""
+        return NERVEDataset(
             data_dir=self.data_dir,
             json_file=self.train_ann,
             name=self.source,
@@ -273,11 +284,11 @@ class Exp(BaseExp):
         return train_loader
     
     def get_eval_dataset(self, **kwargs):
-        """Get PEGMA validation dataset with distance labels."""
+        """Get NERVE validation dataset with distance labels."""
         testdev = kwargs.get("testdev", False)
         legacy = kwargs.get("legacy", False)
         
-        return PEGMADataset(
+        return NERVEDataset(
             data_dir=self.data_dir,
             json_file=self.test_ann if testdev else self.val_ann,
             name=self.source,

@@ -1,0 +1,430 @@
+{
+ "description": "Pretrained weights of the DVS-only vs DVS+Radar comparison, in the 4TU dataset of the session archives",
+ "license": "CC BY-NC-SA 4.0",
+ "models": {
+  "yolov8n_davis346_dvs": {
+   "model": "yolov8n",
+   "camera": "davis346",
+   "input": "dvs",
+   "seed": 1,
+   "recipe": "yolov8_davis_dvs.py",
+   "dataset": "yolo_davis",
+   "test": {
+    "metric": "COCO AP (pycocotools)",
+    "ap": 36.9435,
+    "ap50": 60.9034,
+    "distance_mae": 0.6878
+   },
+   "files": [
+    {
+     "name": "pretrained_yolov8n_davis346_dvs.pt",
+     "uuid": "01042ee3-446c-46af-bebb-1e3e91d64c3f",
+     "md5": "b45eed63134c8ab47ff6238fe653c1f2",
+     "sha256": "d286b58b5179ec6e2b13b81435f2ed7d31b265681066be18012a747b7d91ccf8",
+     "size_bytes": 7662226
+    }
+   ]
+  },
+  "yolov8n_davis346_dvs-radar": {
+   "model": "yolov8n",
+   "camera": "davis346",
+   "input": "dvs-radar",
+   "seed": 1,
+   "recipe": "yolov8_davis_radar.py",
+   "dataset": "yolo_davis",
+   "test": {
+    "metric": "COCO AP (pycocotools)",
+    "ap": 37.9465,
+    "ap50": 60.864,
+    "distance_mae": 0.598
+   },
+   "files": [
+    {
+     "name": "pretrained_yolov8n_davis346_dvs-radar.pt",
+     "uuid": "138062da-29cc-4c4f-8601-359dc4fd49cf",
+     "md5": "3df1888543125afd1f8463a3ad3997f2",
+     "sha256": "f498c5cade3349bd61b5275f65a9880d6075e3bba352e2b0be52cd4aa2b2fa30",
+     "size_bytes": 7668124
+    }
+   ]
+  },
+  "yolov8n_evk4_dvs": {
+   "model": "yolov8n",
+   "camera": "evk4",
+   "input": "dvs",
+   "seed": 1,
+   "recipe": "yolov8_evk4_dvs.py",
+   "dataset": "yolo_evk4",
+   "test": {
+    "metric": "COCO AP (pycocotools)",
+    "ap": 36.7235,
+    "ap50": 61.8836,
+    "distance_mae": 0.5815
+   },
+   "files": [
+    {
+     "name": "pretrained_yolov8n_evk4_dvs.pt",
+     "uuid": "3f6ab41b-bd92-4e2d-a3a9-5a1af4c45f1b",
+     "md5": "378557fe87b02b7c12c7e8e2b8ef8e38",
+     "sha256": "fdac9d29aaf27b36a550865bee28bdcba01acc0117e666dee7d556ae9ea33967",
+     "size_bytes": 7676534
+    }
+   ]
+  },
+  "yolov8n_evk4_dvs-radar": {
+   "model": "yolov8n",
+   "camera": "evk4",
+   "input": "dvs-radar",
+   "seed": 1,
+   "recipe": "yolov8_evk4_radar.py",
+   "dataset": "yolo_evk4",
+   "test": {
+    "metric": "COCO AP (pycocotools)",
+    "ap": 36.8264,
+    "ap50": 60.7149,
+    "distance_mae": 0.4561
+   },
+   "files": [
+    {
+     "name": "pretrained_yolov8n_evk4_dvs-radar.pt",
+     "uuid": "4ced9158-e7fa-4896-98d8-9d932b6ab58c",
+     "md5": "7b0f99e92d3e0667fffff19dc65a4c97",
+     "sha256": "4a6e8ea227f45ed504b7a5b42eaf223246f238909a83138183fc0641f47d5e23",
+     "size_bytes": 7681344
+    }
+   ]
+  },
+  "yolox-tiny_davis346_dvs": {
+   "model": "yolox-tiny",
+   "camera": "davis346",
+   "input": "dvs",
+   "seed": 1,
+   "recipe": "yolox_davis_dvs.py",
+   "dataset": "yolo_davis",
+   "test": {
+    "metric": "COCO AP (YOLOX evaluator)",
+    "ap": 22.2,
+    "ap50": 36.8,
+    "distance_mae": 0.5
+   },
+   "files": [
+    {
+     "name": "pretrained_yolox-tiny_davis346_dvs.pth",
+     "uuid": "ff1d08f3-b240-4bb6-becb-ace9e7413f69",
+     "md5": "3c57f692346ac92fc0fb5315dd46f0d2",
+     "sha256": "966c1f12d9a1366ff18f6a2314be4441067e303d3157d56483f3344015e30108",
+     "size_bytes": 22504931
+    }
+   ]
+  },
+  "yolox-tiny_davis346_dvs-radar": {
+   "model": "yolox-tiny",
+   "camera": "davis346",
+   "input": "dvs-radar",
+   "seed": 1,
+   "recipe": "yolox_davis_radar.py",
+   "dataset": "yolo_davis",
+   "test": {
+    "metric": "COCO AP (YOLOX evaluator)",
+    "ap": 29.9,
+    "ap50": 50.9,
+    "distance_mae": 0.498
+   },
+   "files": [
+    {
+     "name": "pretrained_yolox-tiny_davis346_dvs-radar.pth",
+     "uuid": "3ac0f606-53db-4940-8be7-31a7a377d99d",
+     "md5": "d5018c2a980fa0c6e3dd6b6c67291b34",
+     "sha256": "378cc0234fe78163bbf2b9d8de2c543dd68b7c93fab1c78f3bb8123aca55a577",
+     "size_bytes": 22507991
+    }
+   ]
+  },
+  "yolox-tiny_evk4_dvs": {
+   "model": "yolox-tiny",
+   "camera": "evk4",
+   "input": "dvs",
+   "seed": 1,
+   "recipe": "yolox_evk4_dvs.py",
+   "dataset": "yolo_evk4",
+   "test": {
+    "metric": "COCO AP (YOLOX evaluator)",
+    "ap": 26.8,
+    "ap50": 51.4,
+    "distance_mae": 0.529
+   },
+   "files": [
+    {
+     "name": "pretrained_yolox-tiny_evk4_dvs.pth",
+     "uuid": "f7749c23-4329-4d49-801b-4e6674f40b34",
+     "md5": "01ac83b61e90a11f5c0a8ca7eb211459",
+     "sha256": "dd26e30770a2fc7821c1a054c5d7bba80aab44e26a2efd666c10fb4381773cb2",
+     "size_bytes": 22502891
+    }
+   ]
+  },
+  "yolox-tiny_evk4_dvs-radar": {
+   "model": "yolox-tiny",
+   "camera": "evk4",
+   "input": "dvs-radar",
+   "seed": 1,
+   "recipe": "yolox_evk4_radar.py",
+   "dataset": "yolo_evk4",
+   "test": {
+    "metric": "COCO AP (YOLOX evaluator)",
+    "ap": 34.2,
+    "ap50": 58.5,
+    "distance_mae": 0.493
+   },
+   "files": [
+    {
+     "name": "pretrained_yolox-tiny_evk4_dvs-radar.pth",
+     "uuid": "150fc7cc-68ec-4e98-8d98-398f61f82a25",
+     "md5": "f02d51eb16a969cfb5bed5f6cc2d7cf7",
+     "sha256": "4c06fa6fdec82041cf57eba64020291f23338057bcad027417f0c1bad9201fd6",
+     "size_bytes": 22505951
+    }
+   ]
+  },
+  "reyolov8n_davis346_dvs": {
+   "model": "reyolov8n",
+   "camera": "davis346",
+   "input": "dvs",
+   "seed": 1,
+   "recipe": "reyolov8_davis_dvs.py",
+   "dataset": "reyolo_davis",
+   "test": {
+    "metric": "mAP50-95 (ReYOLOv8 validator)",
+    "clips": {
+     "ap": 40.7897,
+     "ap50": 64.0701,
+     "distance_mae": 0.547
+    },
+    "sequences": {
+     "ap": 28.3153,
+     "ap50": 42.3785,
+     "distance_mae": 0.4541
+    }
+   },
+   "files": [
+    {
+     "name": "pretrained_reyolov8n_davis346_dvs.pt",
+     "uuid": "300dd755-371a-4da7-9a8f-aba84215071b",
+     "md5": "5d11dd01efd371b28fa3018d328fa0dd",
+     "sha256": "e21601077563d022dddfdf09eca39088cbb953f7d07e8309d1ccf2a0777315d5",
+     "size_bytes": 11003000
+    }
+   ]
+  },
+  "reyolov8n_davis346_dvs-radar": {
+   "model": "reyolov8n",
+   "camera": "davis346",
+   "input": "dvs-radar",
+   "seed": 1,
+   "recipe": "reyolov8_davis_radar.py",
+   "dataset": "reyolo_davis",
+   "test": {
+    "metric": "mAP50-95 (ReYOLOv8 validator)",
+    "clips": {
+     "ap": 41.5112,
+     "ap50": 65.8558,
+     "distance_mae": 0.514
+    },
+    "sequences": {
+     "ap": 43.9743,
+     "ap50": 68.4518,
+     "distance_mae": 0.5471
+    }
+   },
+   "files": [
+    {
+     "name": "pretrained_reyolov8n_davis346_dvs-radar.pt",
+     "uuid": "06b1949c-476a-48a8-a4ff-fd48127549f3",
+     "md5": "c6dfd269c8b06231965dd565e7cf9491",
+     "sha256": "a3d40f8aeb884ff02dae8f69c9a1da9aae57da3a0311059bd3a9dc68a9d5dd84",
+     "size_bytes": 11006386
+    }
+   ]
+  },
+  "reyolov8n_evk4_dvs": {
+   "model": "reyolov8n",
+   "camera": "evk4",
+   "input": "dvs",
+   "seed": 1,
+   "recipe": "reyolov8_evk4_dvs.py",
+   "dataset": "reyolo_evk4",
+   "test": {
+    "metric": "mAP50-95 (ReYOLOv8 validator)",
+    "clips": {
+     "ap": 50.0773,
+     "ap50": 73.8863,
+     "distance_mae": 0.2978
+    },
+    "sequences": {
+     "ap": 50.7136,
+     "ap50": 74.1086,
+     "distance_mae": 0.2607
+    }
+   },
+   "files": [
+    {
+     "name": "pretrained_reyolov8n_evk4_dvs.pt",
+     "uuid": "13d1c8b8-1b01-4788-8f64-a79ed94f4a66",
+     "md5": "4c380840d298622b66fdbe6dfd0fa18a",
+     "sha256": "8bb85cb7186adaaa204db480f998621bb867977c8b39456b4e23c47965942c5a",
+     "size_bytes": 11018684
+    }
+   ]
+  },
+  "reyolov8n_evk4_dvs-radar": {
+   "model": "reyolov8n",
+   "camera": "evk4",
+   "input": "dvs-radar",
+   "seed": 1,
+   "recipe": "reyolov8_evk4_radar.py",
+   "dataset": "reyolo_evk4",
+   "test": {
+    "metric": "mAP50-95 (ReYOLOv8 validator)",
+    "clips": {
+     "ap": 52.2866,
+     "ap50": 79.1174,
+     "distance_mae": 0.3633
+    },
+    "sequences": {
+     "ap": 53.2794,
+     "ap50": 80.0887,
+     "distance_mae": 0.3546
+    }
+   },
+   "files": [
+    {
+     "name": "pretrained_reyolov8n_evk4_dvs-radar.pt",
+     "uuid": "56422db4-74ed-4571-aa5f-5f23daa4bdbf",
+     "md5": "4a1d12a9c2d8ce2a74d9093db4d53163",
+     "sha256": "a4669a19fa1592dd135d4cb2f7c0c22d0f4a501a9e2af926d5608e2e879fee3b",
+     "size_bytes": 11022070
+    }
+   ]
+  },
+  "rvt-tiny_davis346_dvs": {
+   "model": "rvt-tiny",
+   "camera": "davis346",
+   "input": "dvs",
+   "seed": 1,
+   "recipe": "rvt_davis_dvs.py",
+   "dataset": "rvt_davis",
+   "test": {
+    "metric": "COCO AP (RVT evaluator)",
+    "ap": 45.2609,
+    "ap50": 75.1681,
+    "distance_mae": 0.6605
+   },
+   "files": [
+    {
+     "name": "pretrained_rvt-tiny_davis346_dvs.ckpt",
+     "uuid": "0193000d-e452-4e2b-9e1b-dd2343439fda",
+     "md5": "7c6fb6569840ca4631db8a29dcd88217",
+     "sha256": "43c14c191ae5d9c8c018fa4258c166505e5d9d777abc1c8a92d7d9f123dbef56",
+     "size_bytes": 32683651
+    },
+    {
+     "name": "pretrained_rvt-tiny_davis346_dvs.hparams.yaml",
+     "uuid": "c74a8d83-c9ef-4b1e-947c-e6e5c4ea5c15",
+     "md5": "c53f91094a3eb87ff2faaa4402430c2d",
+     "sha256": "ca6bc9527cdbdc22252426d4e464aa94553fa569984dc1956e1efbd2a57dbbe9",
+     "size_bytes": 3639
+    }
+   ]
+  },
+  "rvt-tiny_davis346_dvs-radar": {
+   "model": "rvt-tiny",
+   "camera": "davis346",
+   "input": "dvs-radar",
+   "seed": 1,
+   "recipe": "rvt_davis_radar.py",
+   "dataset": "rvt_davis",
+   "test": {
+    "metric": "COCO AP (RVT evaluator)",
+    "ap": 44.5701,
+    "ap50": 74.1667,
+    "distance_mae": 0.6033
+   },
+   "files": [
+    {
+     "name": "pretrained_rvt-tiny_davis346_dvs-radar.ckpt",
+     "uuid": "986523de-d04a-4d01-a645-0b83be173060",
+     "md5": "868db2f14179121da6529e53a6902d43",
+     "sha256": "15cf2d582fab020b67fc71dca86c5721282682b6c89d05a926045f988dc989c3",
+     "size_bytes": 32698859
+    },
+    {
+     "name": "pretrained_rvt-tiny_davis346_dvs-radar.hparams.yaml",
+     "uuid": "490aef87-296d-4c2e-bd50-9b24c2867bd9",
+     "md5": "ac6628c7675507a97e3269f99e1e7a45",
+     "sha256": "e51cb982596520bbd7db8ac8d3ffc63fa2ec73f58be07469cfe771f7689828f2",
+     "size_bytes": 3643
+    }
+   ]
+  },
+  "rvt-tiny_evk4_dvs": {
+   "model": "rvt-tiny",
+   "camera": "evk4",
+   "input": "dvs",
+   "seed": 1,
+   "recipe": "rvt_evk4_dvs.py",
+   "dataset": "rvt_evk4",
+   "test": {
+    "metric": "COCO AP (RVT evaluator)",
+    "ap": 47.9637,
+    "ap50": 81.218,
+    "distance_mae": 0.4705
+   },
+   "files": [
+    {
+     "name": "pretrained_rvt-tiny_evk4_dvs.ckpt",
+     "uuid": "0af0f408-3c19-429f-8bf7-e9a5c11d2faa",
+     "md5": "f7046859b41943c478244921775aa925",
+     "sha256": "0cf72b56f55f0048e4c4ae60da5070679feaa86f31e7accf891dd95b82ec5664",
+     "size_bytes": 32681875
+    },
+    {
+     "name": "pretrained_rvt-tiny_evk4_dvs.hparams.yaml",
+     "uuid": "0837009e-e0b5-4343-a21d-679d70559b8b",
+     "md5": "63271d174ee7225798082573f1d9cc57",
+     "sha256": "4a2d4febdfb08c85b00125b12b85f752ca83c57fb6a978d31895da419b0dd585",
+     "size_bytes": 3637
+    }
+   ]
+  },
+  "rvt-tiny_evk4_dvs-radar": {
+   "model": "rvt-tiny",
+   "camera": "evk4",
+   "input": "dvs-radar",
+   "seed": 1,
+   "recipe": "rvt_evk4_radar.py",
+   "dataset": "rvt_evk4",
+   "test": {
+    "metric": "COCO AP (RVT evaluator)",
+    "ap": 48.1747,
+    "ap50": 81.6203,
+    "distance_mae": 0.477
+   },
+   "files": [
+    {
+     "name": "pretrained_rvt-tiny_evk4_dvs-radar.ckpt",
+     "uuid": "f5c6b874-bb64-4e94-89ad-e9e439aa9375",
+     "md5": "37dc15b5783510f5bb4843d71dd0b91d",
+     "sha256": "73d4a45cd13603fefe938e8ea419c618aec3116ec561db006356bae064188096",
+     "size_bytes": 32697083
+    },
+    {
+     "name": "pretrained_rvt-tiny_evk4_dvs-radar.hparams.yaml",
+     "uuid": "da95d541-a16f-4dd0-acee-5ee9d8214e9d",
+     "md5": "47ff9755667b96d3f6433e7793e8315a",
+     "sha256": "143465b54da10d379b99d051a165113253296947ddb8cceabf20a3d2dc72e273",
+     "size_bytes": 3641
+    }
+   ]
+  }
+ }
+}

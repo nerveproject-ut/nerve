@@ -62,19 +62,27 @@ class ZoomOut:
          
       
 class InvertPolarity:
+    """Flip the sign of the event channels. event_channels: number of leading channels that hold
+    events (clips are (frames, channels, H, W)); None = all. Channels after them (e.g. radar) keep
+    their values."""
 
-    def __init__(self, p=0.5) -> None:
+    def __init__(self, p=0.5, event_channels=None) -> None:
 
         assert 0 <= p <= 1.0
 
         self.p = p
+        self.event_channels = event_channels
 
 
     def __call__(self, images, boxes):
         img = images
         instances = boxes
         if random.random() < self.p:
-            img = img*-1
+            if self.event_channels is None:
+                img = img*-1
+            else:
+                img = np.array(img, copy=True)
+                img[:, :self.event_channels] *= -1
 
         images = np.ascontiguousarray(img)
         boxes = instances
@@ -82,23 +90,26 @@ class InvertPolarity:
         
 
 class SuppressPolarity:
+    """Drop the positive or negative events. event_channels as in InvertPolarity."""
 
-    def __init__(self, p1=0.5, p2=0.5) -> None:
+    def __init__(self, p1=0.5, p2=0.5, event_channels=None) -> None:
 
         assert 0 <= p1 <= 1.0
         assert 0 <= p2 <= 1.0
 
         self.p1 = p1
         self.p2 = p2 
+        self.event_channels = event_channels
 
     def __call__(self, images, boxes):
         img = images
         instances = boxes
         if  random.random() < self.p1:
+         ev = img if self.event_channels is None else img[:, :self.event_channels]
          if random.random() < self.p2:
-             img[img > 0] = 0
+             ev[ev > 0] = 0
          else:
-            img[img < 0] = 0
+            ev[ev < 0] = 0
 
         images = np.ascontiguousarray(img)
         boxes = instances
@@ -117,11 +128,13 @@ class ApplyEventAugmentation:
         self.zoom_out = self.aug_params["zoom_out"]
         self.max_zoom_out_factor = self.aug_params["max_zoom_out_factor"]
         self.min_zoom_out_factor = self.aug_params["min_zoom_out_factor"]
+        # polarity augmentations only touch the event channels (radar channels come after them)
+        self.event_channels = self.aug_params.get("event_channels")
         
         
         self.random_flip = RandomFlip(self.flip)
-        self.suppress_polarity = SuppressPolarity(self.suppress, self.positive)
-        self.invert_polarity = InvertPolarity(self.invert)
+        self.suppress_polarity = SuppressPolarity(self.suppress, self.positive, self.event_channels)
+        self.invert_polarity = InvertPolarity(self.invert, self.event_channels)
         self.zoom_out_aug = ZoomOut(self.zoom_out, self.min_zoom_out_factor, self.max_zoom_out_factor)
         
     def __call__(self, images, boxes):

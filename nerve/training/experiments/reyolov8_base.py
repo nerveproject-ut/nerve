@@ -25,8 +25,10 @@ class ReYOLOv8Base(BaseConfig):
         
         # ReYOLOv8 Model Parameters
         self.model = 'ReYOLOv8n.yaml'  # Model architecture
-        self.pretrained = None  # Path to pretrained weights
-        
+        # Path to pretrained weights, e.g. the PEDRo or Gen1 checkpoints linked from the ReYOLOv8
+        # repository (https://github.com/silvada95/ReYOLOv8)
+        self.pretrained = None
+        self.seed = 1
         # ReYOLOv8 Sequence Parameters
         self.channels = 10  # Number of input channels (e.g., 10 for VTEI, +1 if radar)
         self.clip_length = 11  # Number of frames per clip
@@ -55,6 +57,7 @@ class ReYOLOv8Base(BaseConfig):
         self.suppress = 0.0  # Random polarity suppression probability
         self.positive = 0.0  # Positive polarity suppression probability
         self.zoom_out = 0.0  # Zoom out probability
+        self.event_channels = None  # polarity augmentations act on the first N channels (the events; None = all)
         
         # Standard augmentations (usually disabled for event data)
         self.hsv_h = 0.0
@@ -149,6 +152,7 @@ class ReYOLOv8Base(BaseConfig):
             'suppress': self.suppress,
             'positive': self.positive,
             'zoom_out': self.zoom_out,
+            'event_channels': self.event_channels,
             
             # Standard augmentation
             'hsv_h': self.hsv_h,

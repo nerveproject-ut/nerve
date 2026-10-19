@@ -5,7 +5,7 @@ from os.path import join
 from model.submodules import ConvLSTM, ResidualBlock, ConvLayer, UpsampleConvLayer, TransposedConvLayer
 import sys
 import os
-from base_model import BaseModel
+from model.base_model import BaseModel
 
 
 class BaseE2VID(BaseModel):

@@ -26,6 +26,9 @@ def get_ckpt_callback(config: DictConfig) -> ModelCheckpoint:
         mode=mode,
         every_n_epochs=config.logging.ckpt_every_n_epochs,
         save_last=True,
+        # Save after validation, not at the end of the training epoch: Lightning 2.x resumes an
+        # end-of-epoch checkpoint by running that epoch's end again, counting the epoch twice.
+        save_on_train_epoch_end=False,
         verbose=True)
     cktp_callback.CHECKPOINT_NAME_LAST = 'last_epoch={epoch:03d}-step={step}'
     return cktp_callback

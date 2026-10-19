@@ -24,7 +24,7 @@ class Exp(YOLOXBase):
     def __init__(self):
         # Set these to your dataset (must contain a data.yaml describing the
         # train/val/test splits). The dataset must include radar fused with the
-        # event/PNG frames - see PEGMA dataset generation docs.
+        # event/PNG frames - see NERVE dataset generation docs.
         super().__init__(
             dataset_path="/path/to/your/dataset",
             data_yaml="/path/to/your/data.yaml"
@@ -47,7 +47,8 @@ class Exp(YOLOXBase):
         # Training
         self.epochs = 10
         self.batch_size = 80
-        self.input_size = (384, 288)
+        self.input_size = (288, 384)  # (height, width): DAVIS 260x346, padded to multiples of 32
+        self.test_size = (288, 384)
         self.workers = 8
         
         # Task: Distance Estimation

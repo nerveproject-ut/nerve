@@ -413,7 +413,9 @@ def get_user_config_dir(sub_dir='Ultralytics'):
     return path
 
 
-USER_CONFIG_DIR = get_user_config_dir()  # Ultralytics settings dir
+# This vendored ultralytics 8.0.41 keeps its settings apart from those of the installed ultralytics
+# package: each version resets a settings.yaml written by the other.
+USER_CONFIG_DIR = get_user_config_dir('Ultralytics-ReYOLOv8')  # Ultralytics settings dir
 
 
 def emojis(string=''):

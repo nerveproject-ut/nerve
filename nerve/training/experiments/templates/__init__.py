@@ -1,5 +1,5 @@
 """
-Experiment templates for PEGMA training.
+Experiment templates for NERVE training.
 
 Available templates:
 - yolox_detection.py: YOLOX standard detection

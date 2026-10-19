@@ -169,7 +169,7 @@ class DistanceDetectionTrainer(DetectionTrainer):
                 self._disable_wandb = False
                 # If using wandb, set the wandb project name from config
                 # (not the filesystem path)
-                wandb_project = overrides.pop('wandb_project', 'PEGMA-YOLOv8')
+                wandb_project = overrides.pop('wandb_project', 'NERVE-YOLOv8')
                 wandb_name = overrides.pop('wandb_name', None)
                 os.environ['WANDB_PROJECT'] = wandb_project
                 if wandb_name:
@@ -302,6 +302,9 @@ class DistanceDetectionTrainer(DetectionTrainer):
             min_dist=self.min_dist,
             max_dist=self.max_dist
         )
+        # The model builds its own criterion (init_criterion) from this attribute, so the experiment's
+        # distance_loss_multiplier is set on the model.
+        model.distance_loss_multiplier = self.distance_loss_multiplier
         
         # Load weights if provided
         if weights:

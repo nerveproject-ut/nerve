@@ -73,6 +73,10 @@ def main():
         src_dataset = CustomCOCO(input_file)
     dst_dataset = CustomCOCO()
 
+    # annotations without a known distance (avg_distance -1) are projected at a fallback distance
+    fallback, levels = fallback_distances(src_dataset.dataset)
+    print("Fallback distances: {}".format(json.dumps(levels)))
+
     dst_dataset.dataset['info'] = src_dataset.dataset['info']
     dst_dataset.dataset['licenses'] = src_dataset.dataset['licenses']
     dst_dataset.dataset['categories'] = src_dataset.dataset['categories']
@@ -116,7 +120,7 @@ def main():
             for a in anns:
                 a['image_id'] = dst_image_id # correcting the image_id with the new one
 
-            MapLabels(anns, m, dst_dataset.dataset["annotations"], device)
+            MapLabels(anns, m, dst_dataset.dataset["annotations"], device, fallback)
 
             #if(idx > 10):
             #    break

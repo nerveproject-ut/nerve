@@ -229,6 +229,11 @@ class EventVideoDetectionValidator(BaseValidator):
                                         agnostic=False,
                                         max_det=self.args.max_det,
                                         nc=self.nc)  # Preserve distance channel
+        # Zero-shot evaluation: score the kept model class as the dataset's class
+        relabel_to = getattr(self.args, 'relabel_to', None)
+        if relabel_to is not None:
+            for p in preds:
+                p[:, 5] = relabel_to
         return preds
 
     def update_metrics(self, preds, batch_,batch, sequence_mask, T):

@@ -3,6 +3,7 @@
     "_comment": "Template for ReYOLOv8 + radar fusion + distance estimation",
     "_target": "ReYOLOv8 with distance estimation (requires radar)",
     "_key_flags": {
+      "distance_source": "lidar (default): each box gets its annotation's L515 LiDAR distance, as in the PNG/COCO datasets; radar: the mean radar distance inside the box (-1 without radar)",
       "use_raw_events": "true - Store raw events for representation at training time",
       "store_as_hdf5": "true - Store as HDF5 sequences",
       "clip_mode": "sequence - Store entire session as one sequence",

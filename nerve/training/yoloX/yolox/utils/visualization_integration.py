@@ -23,18 +23,11 @@ from typing import Optional, List, Dict, Any, Tuple
 import numpy as np
 import torch
 
-# Add parent directory to path for imports (deep/ folder contains visualization module)
-# The visualization module is in deep/visualization/
-_CURRENT_FILE = Path(__file__).resolve()
-_DEEP_DIR = _CURRENT_FILE.parent.parent.parent.parent  # deep/ directory
-if str(_DEEP_DIR) not in sys.path:
-    sys.path.insert(0, str(_DEEP_DIR))
-
 HAS_VIZ = False
 _VIZ_IMPORT_ERROR = None
 
 try:
-    from visualization import (
+    from nerve.training.visualization import (
         StandardizedCSVLogger,
         ConfusionMatrix,
         BatchVisualizer,

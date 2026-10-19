@@ -17,10 +17,10 @@ from collections import ChainMap, defaultdict
 from tqdm import tqdm
 from loguru import logger
 
-from yoloX.yolox.evaluators.coco_evaluator import COCOEvaluator, per_class_AR_table, per_class_AP_table
-from custom_cocoeval import Custom_COCOeval
+from yolox.evaluators.coco_evaluator import COCOEvaluator, per_class_AR_table, per_class_AP_table
+from nerve.training.custom_cocoeval import Custom_COCOeval
 
-from yoloX.yolox.utils import (
+from yolox.utils import (
     gather,
     is_main_process,
     synchronize,

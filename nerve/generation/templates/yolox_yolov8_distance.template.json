@@ -10,7 +10,7 @@
       "filter_classes": "List of class names to filter (e.g. ['person']). IDs Original COCO IDs preserved.",
       "fuse_dvs_radar_png": "true - Create fused 3-channel PNG images (2 DVS polarity + 1 radar)",
       "fused_modality_name": "Name for the fused output modality (default: {data}_radar)",
-      "fusion_dilation": "Dilation kernel size for radar before fusion (default: 5)"
+      "fusion_dilation": "Extra dilation of the radar channel in the fused image (default 5). Keep 0 when the radar source sets radar_dilation: the fused image then holds the radar image as stored (dilated once)"
     },
 
     "filter_classes": ["person"],

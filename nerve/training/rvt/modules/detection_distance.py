@@ -201,19 +201,19 @@ class ModuleWithDistance(pl.LightningModule):
         # Extract distance targets if available
         distance_targets = None
         if self.distance_enabled:
-            # Extract distances from each label if available
+            # One entry per box, in label order (the distance loss indexes them with the YOLOX assignment);
+            # labels without distances count as unknown (-1, no distance loss)
             all_distances = []
             for label in obj_labels:
-                if hasattr(label, 'distance') and label.distance is not None:
+                if getattr(label, 'distance', None) is not None:
                     all_distances.append(label.distance)
-                elif hasattr(label, 'has_distance') and label.has_distance:
-                    all_distances.append(label.distance)
+                else:
+                    all_distances.append(th.full((len(label),), -1.0))
 
             if all_distances:
                 # Concatenate all distances into a single tensor
-                distance_targets = th.cat([d if isinstance(d, th.Tensor) else th.tensor(d) 
+                distance_targets = th.cat([th.as_tensor(d).to(dtype=self.dtype, device=labels_yolox.device)
                                            for d in all_distances])
-                distance_targets = distance_targets.to(dtype=self.dtype, device=labels_yolox.device)
 
         # Forward through detection (and distance) head
         predictions, losses = self.mdl.forward_detect(
@@ -525,7 +525,8 @@ class ModuleWithDistance(pl.LightningModule):
             div_factor=scheduler_params.div_factor,
             final_div_factor=final_div_factor_pytorch,
             total_steps=total_steps,
-            pct_start=scheduler_params.pct_start,
+            # OneCycleLR divides by zero if the warm-up is shorter than 2 steps (short runs)
+            pct_start=max(scheduler_params.pct_start, 2 / total_steps),
             cycle_momentum=False,
             anneal_strategy='linear')
         lr_scheduler_config = {

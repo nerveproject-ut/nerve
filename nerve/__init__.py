@@ -5,4 +5,4 @@ Toolkit for multi-modal sensor fusion dataset access, processing, and model trai
 Companion software for the NERVE dataset hosted on 4TU.ResearchData.
 """
 
-__version__ = "0.1.0"
+__version__ = "1.0.0"

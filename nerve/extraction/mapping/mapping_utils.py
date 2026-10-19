@@ -6,27 +6,17 @@ import json
 from typing import Union
 import torch
 import copy
+from collections import Counter, defaultdict
 
 from nerve.extraction.utils.cameraParams import CameraParams, Mapping
 from nerve.extraction.utils.depth_utils import retrieve_distance
+from nerve.extraction.mapping.geometry import empiric_delay_ms, mapPoints  # noqa: F401 (re-exported)
 
 
-
-def empiric_delay_ms(sensor:str) -> int:
-    """It has been saw that some streams have some constant temporal shift respect others.
-    This function gets an empiric temporal offset, which is meaningful only when compared with the temporal offste of another stream.
-
-    Args:
-        sensor (str): the name of the sensor (same of names in mapping files)
-
-    Returns:
-        int: A temporal offset, in mS, to compensate constant tim shifts.
-    """
-    # actually, the only real shift involves only DAVIS data. All other streams do not show siginificant constant time shift respect each other (as seen so far.)
-    if sensor == 'davis':
-        return -500
-    
-    return 0
+# MapLabels leaves out boxes that collapse at the border of the destination view (no width or height: the
+# object lies just outside it, or the EVK4 fisheye model folds back far outside its field of view). Dataset
+# generation keeps them when a template sets "keep_collapsed_boxes": true.
+KEEP_COLLAPSED_BOXES = False
 
 
 def GetDelay_ms(mapping:Mapping, timing_file:str):
@@ -40,16 +30,18 @@ def GetDelay_ms(mapping:Mapping, timing_file:str):
     with open(timing_file, 'r') as openfile:
         # Reading from json file
         timings = json.load(openfile)
-    try:
-        src_ts = float(timings[mapping.src.name])
-    except:
-        print("Impossible to retrieve timestamp of sensor {} from file {} ..".format(mapping.src.name, timing_file))
-        raise Exception
-    try:
-        dst_ts = float(timings[mapping.dst.name])
-    except:
-        print("Impossible to retrieve timestamp of sensor {} from file {} ..".format(mapping.dst.name, timing_file))
-        raise Exception
+    def start_of(sensor):
+        try:
+            return float(timings[sensor])
+        except (KeyError, TypeError, ValueError):
+            raise KeyError(
+                f"No start time for stream '{sensor}' in {timing_file} (it has: {', '.join(timings)}). "
+                "The Infineon radar has none: it is raw data only."
+                if sensor == 'infineon_radar' else
+                f"No start time for stream '{sensor}' in {timing_file} (it has: {', '.join(timings)})."
+            ) from None
+    src_ts = start_of(mapping.src.name)
+    dst_ts = start_of(mapping.dst.name)
     
     time_diff_ms = round((dst_ts - src_ts)*1000)
     empiric_time_shift = empiric_delay_ms(mapping.dst.name) - empiric_delay_ms(mapping.src.name)
@@ -64,7 +56,50 @@ def get_distance_of_pixels(points: np.ndarray, samples:torch.Tensor, avg_dist:fl
     return retrieve_distance(points, samples).cpu().numpy()
 
 
-def MapLabels(anns:list, mapping:Mapping, dst_dataset:list, device:torch.device) -> list:
+DEFAULT_DISTANCE_M = 3.0  # projection distance when nothing better is known
+
+
+def fallback_distances(dataset:dict, default:float=DEFAULT_DISTANCE_M):
+    """
+    Distances at which to project the annotations whose avg_distance is unknown (-1: the L515 depth
+    was unreliable, typically for small objects). In order of preference: the known distance of the same
+    track nearest in time, the median known distance of the category in this recording, the median of
+    all known distances, `default`.
+
+    Returns:
+        ({annotation id: distance in m} for the annotations with an unknown distance,
+         {level: number of annotations} for the levels "track", "category", "recording", "default")
+    """
+    times = {img['id']: img['time_ms'] for img in dataset['images']}
+    known = [a for a in dataset['annotations'] if a.get('avg_distance', -1) > 0]
+    tracks, categories = defaultdict(list), defaultdict(list)
+    for a in known:
+        categories[a['category_id']].append(a['avg_distance'])
+        if a.get('track_id', -1) >= 0:
+            tracks[(a['track_id'], a['category_id'])].append((times[a['image_id']], a['avg_distance']))
+    tracks = {k: np.array(v) for k, v in tracks.items()}
+    medians = {k: float(np.median(v)) for k, v in categories.items()}
+    overall = float(np.median([a['avg_distance'] for a in known])) if known else default
+
+    distances, levels = {}, Counter()
+    for a in dataset['annotations']:
+        if a.get('avg_distance', -1) > 0:
+            continue
+        track = tracks.get((a.get('track_id', -1), a['category_id']))
+        if track is not None:
+            distances[a['id']] = float(track[np.abs(track[:, 0] - times[a['image_id']]).argmin(), 1])
+            levels['track'] += 1
+        elif a['category_id'] in medians:
+            distances[a['id']] = medians[a['category_id']]
+            levels['category'] += 1
+        else:
+            distances[a['id']] = overall
+            levels['recording' if known else 'default'] += 1
+    return distances, dict(levels)
+
+
+def MapLabels(anns:list, mapping:Mapping, dst_dataset:list, device:torch.device,
+              fallback_distance:Union[float, dict]=DEFAULT_DISTANCE_M) -> list:
     """
     Given the listed annotations, this function maps them into the destination space pointed by the mapping.
     Results are stored in the `dst_dataset` output list.
@@ -75,6 +110,9 @@ def MapLabels(anns:list, mapping:Mapping, dst_dataset:list, device:torch.device)
         dst_image_id (int): Override the annotations' `image_id` filed with this one.
         dst_dataset (list): If different from None, resulting annotations will be appended here.
         device (torch.device): Since some calculations are done using pytorch, you can accellerate the process pointing here a specific GPU.
+        fallback_distance (float or dict): where an annotation's avg_distance is unknown (-1), project it at
+            this distance, or at fallback_distance[annotation id] (see `fallback_distances`); projecting at -1
+            would put it behind the camera. The mapped annotation keeps avg_distance -1.
 
     Returns:
         list: The re-mapped annotations.
@@ -84,7 +122,11 @@ def MapLabels(anns:list, mapping:Mapping, dst_dataset:list, device:torch.device)
 
     for ann in anns:
         dst_ann= copy.deepcopy(ann)
-        src_avg_dist = float(dst_ann['avg_distance'])
+        src_avg_dist = float(dst_ann.get('avg_distance', -1))
+        unknown_distance = src_avg_dist <= 0
+        if unknown_distance:
+            src_avg_dist = (fallback_distance.get(ann['id'], DEFAULT_DISTANCE_M)
+                            if isinstance(fallback_distance, dict) else float(fallback_distance))
 
         if mapping is None:
             # in this case, it means that user wants a mapping toward the RGB device itself,
@@ -109,6 +151,8 @@ def MapLabels(anns:list, mapping:Mapping, dst_dataset:list, device:torch.device)
             dst_ann['bbox'][1] = float(dst_bb[1,0])
             new_w = float(dst_bb[0,1] - dst_bb[0,0])
             new_h = float(dst_bb[1,1] - dst_bb[1,0])
+            if (new_w <= 0 or new_h <= 0) and not KEEP_COLLAPSED_BOXES:
+                continue  # collapsed at the image border (see KEEP_COLLAPSED_BOXES)
             dst_ann['bbox'][2] = new_w
             dst_ann['bbox'][3] = new_h
 
@@ -185,6 +229,8 @@ def MapLabels(anns:list, mapping:Mapping, dst_dataset:list, device:torch.device)
                             s[2*i] = round(new_coords[0,i])
                             s[2*i +1] = round(new_coords[1,i])
                         #print(new_coords[:,:4])
+        if unknown_distance:
+            dst_ann['avg_distance'] = -1.0
         dst_dataset.append(dst_ann)
     return dst_dataset
         
@@ -296,52 +342,3 @@ def mapPixels(pixels:np.ndarray, target_mapping:Mapping,
 
     res = np.stack((x,y), axis=0)
     return res, new_dist, is_visible
-
-
-def mapPoints(points_3d:np.ndarray, target_mapping:Mapping) -> (np.ndarray):
-    """ Given a vector of 3d points, returns coordinates as the dst camera sees those pixels.
-    
-    Returns:
-        A vector containing pixel coords as seen from the dst camera, and the distance for each of this pixel
-    """
-
-    assert points_3d.ndim == 2
-    assert points_3d.shape[1] == 3
-    assert target_mapping is not None
-
-    assert len(points_3d) > 0, "Apparently you didn't pass any point.. You should avoid this."
-
-    pts = points_3d.astype(np.float32)
-
-    # reproject 3d points to destination POV (to pixels)
-    trans = target_mapping.extrinsics.trans_vector
-    rot, _ = cv2.Rodrigues(target_mapping.extrinsics.rot_matrix)
-
-    # Let's re-calculate (as estimation) the avg distance between the 3d surface and the new destination POV
-    distances = np.linalg.norm(pts - trans, axis=1)
-
-    if target_mapping.dst.is_fisheye:
-        #print(pts.dtype, pts.shape)
-        pts = np.expand_dims(pts, -2)
-        #print("post: ", pts.shape, pts)
-        dst_pixels, _ = cv2.fisheye.projectPoints(pts, rot, trans,
-                        target_mapping.dst.intrinsics.matrix, 
-                        target_mapping.dst.distortions.dist_vector)
-    else:
-        try:
-            dst_pixels, _ = cv2.projectPoints(pts, rot, trans,
-                            target_mapping.dst.intrinsics.matrix, 
-                            target_mapping.dst.distortions.dist_vector)
-        except:
-            print("ERROR. points: {}:\n{}".format(points_3d.shape, points_3d))
-            raise RuntimeError
-        
-    #print("distance: {} -->\tnew pix cords: {}".format(distance, dst_pixels))
-    
-    #print(dst_pixels.shape, dst_pixels)
-    x = dst_pixels[:,0,0]
-    y = dst_pixels[:,0,1]
-
-    res = np.stack((x,y), axis=0).transpose()
-    return res, distances
-

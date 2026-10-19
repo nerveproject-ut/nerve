@@ -18,6 +18,11 @@ Usage:
     
     # Resume training
     python train.py -f experiments/templates/reyolov8_distance.py --resume runs/reyolov8/exp/weights/last.pt
+
+    # A seeded run (every experiment defaults to seed 1); the run is named <experiment>_seed<N>
+    python train.py -f experiments/recipes/yolox_evk4_radar.py --seed 2
+
+`nerve train --config FILE` takes the same options.
 """
 
 import argparse
@@ -26,6 +31,20 @@ import os
 import subprocess
 from pathlib import Path
 import importlib.util
+
+
+def _abs_path(path, only_if_exists=False):
+    """Resolve a user-supplied path against the current directory.
+
+    The YOLOX, ReYOLOv8 and RVT trainers run as subprocesses inside their vendored
+    package directories, so relative paths are made absolute before they are passed on.
+    With only_if_exists, a path that does not exist (e.g. a weights name such as
+    'yolov8n.pt' that the trainer downloads) is passed through unchanged.
+    """
+    resolved = Path(str(path)).expanduser().resolve()
+    if only_if_exists and not resolved.exists():
+        return str(path)
+    return str(resolved)
 
 
 def import_exp_from_file(exp_file):
@@ -96,7 +115,10 @@ Examples:
     
     # Experiment name override
     parser.add_argument('-expn', '--experiment-name', type=str, help='Experiment name (overrides config)')
-    
+    parser.add_argument('--pretrained', type=str, help="Weights to start from (overrides the experiment's pretrained)")
+    parser.add_argument('--seed', type=int, default=None,
+                        help='Random seed (overrides config); the run is named <experiment>_seed<N> unless -expn is given')
+
     # Misc
     parser.add_argument('--cache', action='store_true', help='Cache images for faster training')
     parser.add_argument('--verbose', action='store_true', help='Verbose output')
@@ -133,7 +155,20 @@ def _find_yolox_dir():
 def train_yolox(config, args):
     """Train YOLOX model."""
     print("Dispatching to YOLOX trainer...")
-    
+    train_args, cwd, env, run_dir = yolox_command(config)
+
+    import subprocess
+    result = subprocess.run(train_args, cwd=str(cwd), env=env)
+
+    if result.returncode != 0:
+        raise RuntimeError(f"YOLOX training failed with return code {result.returncode}")
+    return run_dir
+
+
+def yolox_command(config, extra_opts=()):
+    """The YOLOX training run of an experiment config (its get_config()): arguments, working directory,
+    environment and the run directory YOLOX writes to. extra_opts (key, value, ...) come after the
+    config's overrides and take precedence (the hyperparameter search passes the values it tunes so)."""
     YOLOX_DIR = _find_yolox_dir()
     
     if YOLOX_DIR is None:
@@ -167,7 +202,7 @@ def train_yolox(config, args):
     train_args = [
         sys.executable,
         str(YOLOX_DIR / 'tools' / 'train.py'),
-        '-f', str(yolox_exp_file),
+        '-f', _abs_path(yolox_exp_file),
         '-b', str(config.get('batch_size', config.get('batch', 16))),
     ]
     
@@ -179,13 +214,20 @@ def train_yolox(config, args):
     if config.get('occupy', False):
         train_args.append('-o')
     if config.get('resume'):
-        train_args.extend(['-c', str(config['resume'])])
+        # -c alone only loads the weights; --resume also restores the optimizer and epoch
+        train_args.extend(['--resume', '-c', _abs_path(config['resume'])])
+    elif config.get('pretrained'):
+        # fine-tune: YOLOX loads the layers whose names and shapes match and starts at epoch 0
+        train_args.extend(['-c', _abs_path(config['pretrained'])])
     if config.get('name') or config.get('exp_name'):
         train_args.extend(['-expn', config.get('name') or config.get('exp_name')])
     
     # Add config overrides via opts (YOLOX expects alternating key value pairs)
     # Format: key1 value1 key2 value2 ...
     opts = []
+    if config.get('seed') is not None:
+        # YOLOX seeds Python and torch (and makes cuDNN deterministic) when its exp has a seed
+        opts.extend(['seed', str(int(config['seed']))])
     if config.get('epochs'):
         opts.extend(['max_epoch', str(config['epochs'])])
     if config.get('eval_interval'):
@@ -200,7 +242,7 @@ def train_yolox(config, args):
     
     # Pass dataset path
     if config.get('dataset_path'):
-        opts.extend(['data_dir', str(config['dataset_path'])])
+        opts.extend(['data_dir', _abs_path(config['dataset_path'])])
     
     # Pass annotation file paths (important for custom annotation files like davis_radar.json)
     if config.get('train_ann'):
@@ -217,6 +259,8 @@ def train_yolox(config, args):
     # Pass training settings
     if 'warmup_epochs' in config:
         opts.extend(['warmup_epochs', str(config['warmup_epochs'])])
+    if config.get('basic_lr_per_img') is not None:
+        opts.extend(['basic_lr_per_img', str(config['basic_lr_per_img'])])
     if 'workers' in config:
         opts.extend(['data_num_workers', str(config['workers'])])
     
@@ -279,43 +323,31 @@ def train_yolox(config, args):
         opts.extend(['width', str(config['width'])])
     if 'num_classes' in config:
         opts.extend(['num_classes', str(config['num_classes'])])
-    
+
+    # Outputs go to the experiment's project directory (relative to the current directory),
+    # not into the vendored YOLOX package, which is the working directory of the subprocess
+    output_root = Path(config.get('project') or 'YOLOX_outputs').expanduser().resolve()
+    opts.extend(['output_dir', str(output_root)])
+    opts.extend(str(o) for o in extra_opts)
+
     # Append opts to train_args
     if opts:
         train_args.extend(opts)
-    
+
     # Print full command for debugging
     print(f"\nExecuting YOLOX training with {len(opts)//2} config overrides:")
     for i in range(0, len(opts), 2):
         print(f"  {opts[i]} = {opts[i+1]}")
     print(f"\nCommand: {' '.join(train_args[:8])}...")
-    
-    # Add YOLOX to Python path and run
+
+    # YOLOX runs inside its package, with the package on the Python path
     env = os.environ.copy()
     pythonpath = env.get('PYTHONPATH', '')
     env['PYTHONPATH'] = f"{YOLOX_DIR}:{pythonpath}"
-    
-    import subprocess
-    result = subprocess.run(train_args, cwd=str(YOLOX_DIR), env=env)
-    
-    if result.returncode != 0:
-        raise RuntimeError(f"YOLOX training failed with return code {result.returncode}")
-    
-    # Get the actual output directory from the experiment file
-    # Import the exp module to get the configured output_dir
-    try:
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("exp_module", yolox_exp_file)
-        exp_module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(exp_module)
-        exp = exp_module.Exp()
-        exp_name = config.get('name') or config.get('exp_name') or exp.exp_name
-        output_dir = Path(exp.output_dir) / exp_name
-    except Exception:
-        # Fallback to default if we can't load the exp
-        output_dir = YOLOX_DIR.parent / 'runs' / config.get('name', 'yolox_exp')
-    
-    return output_dir
+
+    # YOLOX writes to <output_dir>/<experiment name> (-expn, or the exp file's exp_name)
+    exp_name = config.get('name') or config.get('exp_name')
+    return train_args, YOLOX_DIR, env, (output_root / exp_name if exp_name else output_root)
 
 
 def train_yolov8(config, args):
@@ -394,12 +426,16 @@ def train_reyolov8(config, args):
     
     REYOLOV8_DIR = Path(__file__).parent / 'reyolov8'
     
+    data_yaml = config.get('data_yaml') or config.get('data')
+    if not data_yaml:
+        raise ValueError("ReYOLOv8 experiment has no data_yaml (the data.yaml of the generated dataset)")
+    
     # Build command line arguments - pass all config settings
     cmd_args = [
         sys.executable,  # Python interpreter
         str(REYOLOV8_DIR / 'train.py'),
-        '--data', str(config.get('data_yaml', config.get('data', ''))),
-        '--model', str(config.get('model', config.get('model_yaml', str(REYOLOV8_DIR / 'ultralytics/models/v8/Recurrent/ReYOLOv8n.yaml')))),
+        '--data', _abs_path(data_yaml),
+        '--model', _abs_path(config.get('model', config.get('model_yaml', str(REYOLOV8_DIR / 'ultralytics/models/v8/Recurrent/ReYOLOv8n.yaml'))), only_if_exists=True),
         '--epochs', str(config.get('epochs', 100)),
         '--batch', str(config.get('batch', 8)),
         '--imgsz', str(config.get('imgsz', 384)),
@@ -410,7 +446,7 @@ def train_reyolov8(config, args):
     
     # Pass pretrained weights if specified
     if config.get('pretrained'):
-        cmd_args.extend(['--weights', str(config['pretrained'])])
+        cmd_args.extend(['--weights', _abs_path(config['pretrained'], only_if_exists=True)])
     
     # Pass training parameters
     if config.get('seed') is not None:
@@ -438,14 +474,20 @@ def train_reyolov8(config, args):
     # Add optional arguments
     if config.get('name'):
         cmd_args.extend(['--name', config['name']])
-    if config.get('project'):
-        cmd_args.extend(['--project', str(config['project'])])
+    # Outputs go to the experiment's project directory (relative to the current directory),
+    # not into the vendored ReYOLOv8 package, which is the working directory of the subprocess
+    project = _abs_path(config.get('project') or 'runs/reyolov8')
+    cmd_args.extend(['--project', project])
+    if config.get('exist_ok'):
+        # write into <project>/<name> again instead of a new numbered <name>2, <name>3, ... (as YOLOv8 does)
+        cmd_args.append('--exist_ok')
     if config.get('device'):
         cmd_args.extend(['--device', str(config['device'])])
     if config.get('workers'):
         cmd_args.extend(['--workers', str(config['workers'])])
     if config.get('resume'):
-        cmd_args.extend(['--resume'])
+        # A bare --resume would resume the most recent run instead of the given checkpoint
+        cmd_args.extend(['--resume', _abs_path(config['resume'])])
     if config.get('val_epoch'):
         cmd_args.extend(['--val_epoch', str(config['val_epoch'])])
     
@@ -455,6 +497,9 @@ def train_reyolov8(config, args):
     cmd_args.extend(['--invert', str(config.get('invert', 0.0))])
     cmd_args.extend(['--positive', str(config.get('positive', 0.0))])
     cmd_args.extend(['--zoom_out', str(config.get('zoom_out', 0.0))])
+    if config.get('event_channels') is not None:
+        # polarity augmentations must not flip or drop the radar channels that follow the events
+        cmd_args.extend(['--event_channels', str(config['event_channels'])])
     
     # Channel selection (for ignoring radar channel)
     if config.get('select_channels') is not None:
@@ -521,9 +566,7 @@ def train_reyolov8(config, args):
         raise RuntimeError(f"ReYOLOv8 training failed with return code {result.returncode}")
     
     # Return the results directory
-    project = config.get('project', REYOLOV8_DIR / 'runs/train')
-    name = config.get('name', 'exp')
-    return Path(project) / name
+    return Path(project) / config.get('name', 'exp')
 
 
 def train_rvt(config, args):
@@ -614,8 +657,8 @@ def train_rvt(config, args):
         else:
             hydra_overrides.append(f'hardware.gpus={gpus}')
     
-    # Reproducibility
-    if config.get('seed') is not None and config['seed'] != 0:
+    # Reproducibility: RVT's train.py seeds every sampling mode with pl.seed_everything(seed, workers=True)
+    if config.get('seed') is not None:
         hydra_overrides.append(f'reproduce.seed_everything={config["seed"]}')
     if config.get('deterministic') is not None:
         hydra_overrides.append(f'reproduce.deterministic_flag={str(config["deterministic"]).lower()}')
@@ -628,15 +671,17 @@ def train_rvt(config, args):
     if config.get('log_model_every_n_steps') is not None:
         hydra_overrides.append(f'logging.train.log_model_every_n_steps={config["log_model_every_n_steps"]}')
     
-    # WandB
-    if config.get('wandb_group') is not None:
-        hydra_overrides.append(f'wandb.group_name={config["wandb_group"]}')
+    # WandB group = the experiment name (with its _seed<N> suffix): RVT names the run directory
+    # <project>/<group>_<dataset>/<run id>/, so every experiment and seed gets its own directory
+    group = config.get('name') or config.get('wandb_group')
+    if group is not None:
+        hydra_overrides.append(f'wandb.group_name={group}')
     if config.get('wandb_project') is not None:
         hydra_overrides.append(f'wandb.project_name={config["wandb_project"]}')
     
     # Dataset parameters
     if config.get('dataset_path') is not None:
-        hydra_overrides.append(f'dataset.path={config["dataset_path"]}')
+        hydra_overrides.append(f"dataset.path='{_abs_path(config['dataset_path'])}'")
     if config.get('ev_repr_name') is not None:
         # Quote the value to handle special characters like '=' in event representation names
         hydra_overrides.append(f"dataset.ev_repr_name='{config['ev_repr_name']}'")
@@ -678,14 +723,14 @@ def train_rvt(config, args):
     if config.get('fpn_depth') is not None:
         hydra_overrides.append(f'model.fpn.depth={config["fpn_depth"]}')
     
-    # NOTE: model.head.num_classes is handled by RVT's modifier.py dynamically for PEGMA dataset
+    # NOTE: model.head.num_classes is handled by RVT's modifier.py dynamically for NERVE dataset
     # Only override postprocess settings which exist in RVT's base config
     if config.get('confidence_threshold') is not None:
         hydra_overrides.append(f'model.postprocess.confidence_threshold={config["confidence_threshold"]}')
     if config.get('nms_threshold') is not None:
         hydra_overrides.append(f'model.postprocess.nms_threshold={config["nms_threshold"]}')
     
-    # Distance estimation (PEGMA extension) - use ++ prefix for add-or-override
+    # Distance estimation (NERVE extension) - use ++ prefix for add-or-override
     if config.get('process_distance'):
         # Enable distance in model config
         hydra_overrides.append('++model.distance.enable=true')
@@ -699,13 +744,22 @@ def train_rvt(config, args):
             hydra_overrides.append(f'++model.distance.loss_multiplier={config["distance_loss_multiplier"]}')
         # Enable distance in dataset config (so distance labels are loaded)
         hydra_overrides.append('++dataset.has_distance=true')
-    
+
+    # Checkpoint to resume (--resume: full training state) or pretrained weights to
+    # fine-tune from (experiment 'pretrained': weights only, unless resume_only_weights=False)
+    if config.get('resume'):
+        hydra_overrides.append(f"wandb.artifact_local_file='{_abs_path(config['resume'])}'")
+        hydra_overrides.append('wandb.resume_only_weights=false')
+    elif config.get('pretrained'):
+        hydra_overrides.append(f"wandb.artifact_local_file='{_abs_path(config['pretrained'])}'")
+        hydra_overrides.append(f"wandb.resume_only_weights={str(config.get('resume_only_weights', True)).lower()}")
+
     # Build command line arguments for RVT training
     # Use RVT's native config directory with Hydra overrides
     train_args = [
         sys.executable,
         str(RVT_DIR / 'train.py'),
-        'dataset=pegma',  # Use the pegma dataset config we created
+        'dataset=nerve',  # Use the nerve dataset config we created
         '+model/maxvit_yolox=default',  # Append MaxViTRNN backbone config to defaults
     ]
     
@@ -737,16 +791,20 @@ def train_rvt(config, args):
     pythonpath = env.get('PYTHONPATH', '')
     env['PYTHONPATH'] = f"{RVT_DIR}:{pythonpath}"
     
-    result = subprocess.run(train_args, cwd=str(RVT_DIR), env=env)
+    # RVT writes its logs, checkpoints (runs/) and Hydra outputs (outputs/) to the working
+    # directory, so run it in the experiment's project directory instead of the package
+    project_dir = Path(_abs_path(config.get('project') or 'runs/rvt'))
+    project_dir.mkdir(parents=True, exist_ok=True)
+    print(f"Output directory: {project_dir}")
+    
+    result = subprocess.run(train_args, cwd=str(project_dir), env=env)
     
     if result.returncode != 0:
         raise RuntimeError(f"RVT training failed with return code {result.returncode}")
     
-    # Note: RVT saves checkpoints to its own WandB-based directory structure:
-    # <RVT_DIR>/<wandb_project>/<wandb_run_id>/checkpoints/
-    # The actual paths are printed by RVT's train.py at the end of training.
-    # Return None to avoid printing a misleading path.
-    return None
+    # The run directory (runs/<group>_<dataset>/<run id>/ with checkpoints/) is printed
+    # by RVT's train.py at the end of training
+    return project_dir
 
 
 def main():
@@ -774,7 +832,17 @@ def main():
     # Get config as dict
     config = exp.to_dict()
     model_type = config.get('model_type', 'unknown')
-    
+    if args.pretrained:
+        config['pretrained'] = os.path.abspath(args.pretrained)
+    if args.seed is not None:
+        # as `nerve train --seed`: a seeded run gets its own output directory unless -expn names one
+        config['seed'] = args.seed
+        if not args.experiment_name:
+            args.experiment_name = f"{config.get('name') or config.get('exp_name')}_seed{args.seed}"
+        config['name'] = args.experiment_name
+        if 'exp_name' in config:  # YOLOX and RVT name their output after it (ultralytics rejects unknown keys)
+            config['exp_name'] = args.experiment_name
+
     print(f"\nModel Type: {model_type.upper()}")
     print("=" * 70)
     

@@ -11,7 +11,9 @@ Usage::
                    [--data-root PATH] [--min-persons N] ...
 
     nerve generate [--split SPLIT] [--from-file PATH] [--data-root PATH]
-                   [--template NAME] [--dest PATH]
+                   [--template NAME] [--dest PATH] [--jobs [N]] [--shard I/M]
+
+    nerve merge --dest PATH [--split-label SPLIT]
 
     nerve train [--config PATH] [...]
 """
@@ -31,9 +33,13 @@ def _add_filter_args(parser: argparse.ArgumentParser) -> None:
                      help="Session list file (one name per line)")
     grp.add_argument("--min-duration", type=float, metavar="SEC")
     grp.add_argument("--max-duration", type=float, metavar="SEC")
-    grp.add_argument("--min-persons", type=int, metavar="N")
+    grp.add_argument("--min-persons", type=int, metavar="N",
+                     help="At least N people labelled at the same time (for at least one second)")
     grp.add_argument("--categories", nargs="+", metavar="CAT")
-    grp.add_argument("--sensors", nargs="+", metavar="SENSOR")
+    grp.add_argument("--sensors", nargs="+", metavar="SENSOR",
+                     choices=["davis346", "evk4", "ti_radar", "infineon_radar", "l515_depth", "l515_rgb"],
+                     help="Sensors a session must have: davis346, evk4, ti_radar, infineon_radar, l515_depth, "
+                          "l515_rgb (RGB labels; the RGB video is not distributed)")
     grp.add_argument("--groups", nargs="+", metavar="GROUP")
     grp.add_argument("--max-size", metavar="SIZE",
                      help="Max archive size, e.g. 2G, 500M")
@@ -141,18 +147,53 @@ def cmd_download(args) -> None:
 
     data_root = args.data_root
 
-    if args.utils:
-        remote.download_utils(data_root=data_root)
-        return
+    try:
+        if args.utils:
+            remote.download_utils(data_root=data_root)
+            return
 
-    names = _resolve_sessions(args)
-    if names is not None:
-        remote.download_sessions(names, data_root=data_root)
-    else:
-        kwargs = _build_filter_kwargs(args)
-        remote.download_filtered(
-            data_root=data_root, dry_run=args.dry_run, **kwargs
-        )
+        names = _resolve_sessions(args)
+        if names is not None and not args.dry_run:
+            remote.download_sessions(names, data_root=data_root)
+        else:
+            kwargs = _build_filter_kwargs(args)
+            remote.download_filtered(
+                data_root=data_root, dry_run=args.dry_run, **kwargs
+            )
+    except RuntimeError as exc:  # no utils archive, no download link, MD5 mismatch
+        print(f"Error: {exc}")
+        sys.exit(1)
+
+
+def cmd_download_pretrained(args) -> None:
+    from nerve import pretrained
+
+    try:
+        if args.list:
+            models = pretrained.list_pretrained(args.model, args.camera, args.input)
+            if args.names:
+                models = [m for m in models if m.name in set(args.names)]
+            print(f"{'name':36s} {'recipe':24s} {'test AP':>18s} {'distance MAE':>14s} {'size':>8s}")
+            for m in models:
+                t = m.test
+                if "clips" in t:  # ReYOLOv8n: 11-frame clips and whole sequences
+                    ap = f"{t['clips']['ap']:.1f} / {t['sequences']['ap']:.1f}"
+                    mae = f"{t['clips']['distance_mae']:.2f} / {t['sequences']['distance_mae']:.2f} m"
+                else:
+                    ap, mae = f"{t['ap']:.1f}", f"{t['distance_mae']:.2f} m"
+                print(f"{m.name:36s} {m.recipe:24s} {ap:>18s} {mae:>14s} {m.size_bytes / 1e6:>6.0f} MB")
+            print(f"{len(models)} model(s). Test split; ReYOLOv8n on clips / whole sequences.")
+            return
+        if not (args.names or args.all or args.model or args.camera or args.input):
+            print("Name models, select them with --model/--camera/--input, or pass --all "
+                  "(`nerve download-pretrained --list` shows them).")
+            sys.exit(1)
+        paths = pretrained.download_pretrained(args.names or None, model=args.model, camera=args.camera,
+                                               input=args.input, dest=args.dest)
+        print("\n".join(["Checkpoints:"] + [f"  {p}" for p in paths]))
+    except (RuntimeError, ValueError, KeyError) as exc:
+        print(f"Error: {exc}")
+        sys.exit(1)
 
 
 def _resolve_template(template_name: str) -> str:
@@ -201,16 +242,16 @@ def _resolve_template_settings(template_path: str) -> list:
 
 
 def cmd_generate(args) -> None:
-    import json as _json
     import os
-    import gc
-    from pathlib import Path
 
     from nerve.config import get_data_root
 
     data_root = get_data_root(args.data_root)
     template_path = _resolve_template(args.template)
     settings = _resolve_template_settings(template_path)
+    if any(entry.get("data") == "infineon_radar" for entry in settings):
+        sys.exit("nerve generate supports the TI radar only: the Infineon radar (infineon_radar) is "
+                 "raw data only.")
     dest = os.path.abspath(args.dest)
     split_label = args.split_label or (args.split if args.split else "")
     verbose = getattr(args, "verbose", False)
@@ -245,38 +286,36 @@ def cmd_generate(args) -> None:
         print(f"Split:     {split_label}")
     print(f"Sessions:  {len(session_paths)}")
 
-    from nerve.generation.creator import (
-        extract_from_single_session,
-        generate_data_yaml,
-        create_view_samples,
-        get_collected_samples,
-        reset_collected_samples,
-        LabelWriter,
-    )
-    from nerve.extraction.utils.dataset_utils import ResolveClassNamesToIds
+    result_dir = os.path.join(dest, split_label) if split_label else dest
 
-    reset_collected_samples()
+    from nerve.generation import parallel
 
-    if split_label:
-        result_dir = os.path.join(dest, split_label)
-    else:
-        result_dir = dest
+    try:
+        parallel.check_output_location(result_dir, str(data_root), session_paths)
+        jobs = None if args.jobs is None else parallel.parse_jobs(args.jobs)
+        shard = None if args.shard is None else parallel.parse_shard(args.shard)
+        if shard is not None and jobs is None:
+            jobs = "auto"
+        if shard is None and jobs == "auto":
+            n_jobs, _, why = parallel.choose_jobs(jobs, session_paths, settings)
+            if n_jobs == 1:
+                print(f"Parallel:  1 session at a time ({why}): generating them one after another")
+                jobs = None
+        if jobs == 1 and shard is None:
+            jobs = None
+        if jobs is not None:
+            target = parallel.generate(
+                session_paths, settings, template_path, dest, split_label, result_dir,
+                str(data_root), add=add, clean=clean, jobs=jobs, shard=shard,
+                keep_parts=args.keep_parts, verbose=verbose)
+            if target is not None:
+                print(f"\nDataset generation complete: {target}")
+            return
+    except parallel.ParallelError as e:
+        print(f"Error: {e}")
+        sys.exit(1)
 
-    filter_class_ids = None
-    for s in settings:
-        if "filter_classes" in s:
-            filter_class_ids = ResolveClassNamesToIds(s["filter_classes"])
-            break
-        if "only_classes" in s:
-            filter_class_ids = s["only_classes"]
-            break
-
-    clip_mode = settings[0].get("clip_mode", "single_frame")
-    clip_length = settings[0].get("clip_length", 1)
-    clip_stride = settings[0].get("clip_stride", 1)
-    output_format = settings[0].get("output_format", "reyolov8")
-    is_rvt = output_format == "rvt"
-
+    # one session after another, in this process
     if clean and os.path.isdir(result_dir):
         import shutil
         shutil.rmtree(result_dir)
@@ -286,75 +325,34 @@ def cmd_generate(args) -> None:
         print("Use --clean to override or --add to append.")
         sys.exit(1)
 
-    label_writers: dict = {}
-    if is_rvt:
-        annotations_dir = os.path.join(result_dir, "_rvt_annotations_tmp")
-        for s in settings:
-            name = s["data"]
-            out_path = os.path.join(annotations_dir, name + ".json")
-            label_writers[name] = LabelWriter(out_path, filter_class_ids=filter_class_ids)
-        os.makedirs(result_dir, exist_ok=True)
-        data_path = result_dir
-        if add:
-            existing = [d for d in os.listdir(result_dir) if d.startswith("sequence_")]
-            current_index = len(existing)
-        else:
-            current_index = 0
-    else:
-        annotations_dir = os.path.join(result_dir, "annotations")
-        data_path = os.path.join(result_dir, "data")
-        for s in settings:
-            name = s["data"]
-            out_path = os.path.join(annotations_dir, name + ".json")
-            label_writers[name] = LabelWriter(out_path, filter_class_ids=filter_class_ids)
+    from nerve.generation.creator import create_view_samples, generate_data_yaml, generate_split
 
-        fused_modality_name = None
-        for s in settings:
-            if s.get("fuse_dvs_radar_png", False):
-                dvs_name = s["data"]
-                fused_modality_name = s.get("fused_modality_name", f"{dvs_name}_radar")
-                fused_path = os.path.join(annotations_dir, fused_modality_name + ".json")
-                label_writers[fused_modality_name] = LabelWriter(fused_path, filter_class_ids=filter_class_ids)
-                break
-
-        if not add:
-            os.makedirs(result_dir, exist_ok=True)
-            os.makedirs(annotations_dir, exist_ok=True)
-            os.makedirs(data_path, exist_ok=True)
-            current_index = 0
-        else:
-            current_index = list(label_writers.values())[0].get_last_image_index() + 1
-
-    from tqdm import tqdm
-
-    for idx, session_path in enumerate(tqdm(session_paths, desc="Sessions")):
-        current_index = extract_from_single_session(
-            session_path, settings, label_writers, data_path,
-            current_index, clip_mode=clip_mode,
-            clip_length=clip_length, clip_stride=clip_stride,
-            verbose=verbose, filter_class_ids=filter_class_ids,
-        )
-        if not is_rvt:
-            for w in label_writers.values():
-                w.write_file()
-        gc.collect()
-
-    if not is_rvt:
-        for w in label_writers.values():
-            w.write_file()
-    else:
-        import shutil
-        if os.path.exists(annotations_dir):
-            shutil.rmtree(annotations_dir, ignore_errors=True)
+    _, _, collected = generate_split(session_paths, settings, result_dir, add=add, verbose=verbose)
 
     if split_label:
         generate_data_yaml(dest, settings, verbose=verbose)
 
-    collected = get_collected_samples()
     if collected:
+        output_format = settings[0].get("output_format", "reyolov8")
         create_view_samples(result_dir, collected, output_format, verbose=verbose)
 
     print(f"\nDataset generation complete: {result_dir}")
+
+
+def cmd_merge(args) -> None:
+    import os
+
+    from nerve.generation import parallel
+
+    dest = os.path.abspath(args.dest)
+    result_dir = os.path.join(dest, args.split_label) if args.split_label else dest
+    try:
+        target = parallel.finish(parallel.parts_dir_for(result_dir), keep_parts=args.keep_parts,
+                                 verbose=args.verbose)
+    except parallel.ParallelError as e:
+        print(f"Error: {e}")
+        sys.exit(1)
+    print(f"\nDataset generation complete: {target}")
 
 
 def cmd_enrich(args) -> None:
@@ -415,10 +413,10 @@ def cmd_precompute_radar_cache(args) -> None:
         sources = [n for n, c in _REGISTRY.items() if c is not CachedBackend]
         if not sources:
             print(
-                "Error: no source backend (e.g. pycore) is available; "
+                "Error: no source backend is available; "
                 "the cached backend alone cannot generate a cache. "
-                "Install the proprietary DSP library or implement a "
-                "custom RadarBackend, then re-run.",
+                "Implement and register a custom RadarBackend, "
+                "then re-run.",
                 file=sys.stderr,
             )
             sys.exit(1)
@@ -518,8 +516,9 @@ def cmd_reconstruct(args) -> None:
     weights = args.weights or str(default_weights)
     if not Path(weights).exists():
         print(f"Error: model weights not found at {weights}", file=sys.stderr)
-        print("Download E2VID_lightweight.pth.tar and place it in "
-              f"{recon_dir / 'weights' / ''}", file=sys.stderr)
+        print("Download E2VID_lightweight.pth.tar (E2VID, Rebecq et al.) from "
+              "https://download.ifi.uzh.ch/rpg/web/data/E2VID/models/E2VID_lightweight.pth.tar "
+              f"and place it in {recon_dir / 'weights' / ''}, or pass --weights PATH", file=sys.stderr)
         sys.exit(1)
 
     if args.input:
@@ -569,9 +568,19 @@ def cmd_reconstruct(args) -> None:
         print(f"    -> {out}/events.mp4")
 
 
-def cmd_visualize(args) -> None:
-    from pathlib import Path
+def _session_dir(data_root, name):
+    """A session directory under the data root, also looking in train/, val/ and test/."""
     from nerve.config import get_data_root
+
+    root = get_data_root(data_root)
+    for candidate in (root / name, root / "train" / name, root / "val" / name, root / "test" / name):
+        if candidate.is_dir():
+            return candidate
+    print(f"Session not found: {name}", file=sys.stderr)
+    sys.exit(1)
+
+
+def cmd_visualize(args) -> None:
     from nerve.extraction.plot.visualize_annotations import (
         render_annotations,
         visualize_session_sensor,
@@ -597,18 +606,7 @@ def cmd_visualize(args) -> None:
               file=sys.stderr)
         sys.exit(1)
 
-    data_root = get_data_root(args.data_root)
-    session_dir = data_root / args.session
-    if not session_dir.is_dir():
-        for sub in ("train", "val", "test"):
-            candidate = data_root / sub / args.session
-            if candidate.is_dir():
-                session_dir = candidate
-                break
-        else:
-            print(f"Session not found: {args.session}", file=sys.stderr)
-            sys.exit(1)
-
+    session_dir = _session_dir(args.data_root, args.session)
     sensors = args.sensors or ["rgb", "davis", "prophesee"]
     modes = args.modes or ["only_base", "only_human_pose", "only_human_seg", "all"]
 
@@ -629,6 +627,32 @@ def cmd_visualize(args) -> None:
         )
         for p in created:
             print(f"    -> {p}")
+
+
+def cmd_review(args) -> None:
+    from nerve.extraction.plot.review_session import LABELLED, STREAMS, SessionReview
+
+    def parse(items, allowed, option):
+        offsets = {}
+        for item in items or []:
+            stream, _, ms = item.partition("=")
+            if stream not in allowed or not ms:
+                print(f"Error: {option} expects NAME=MS with NAME one of {', '.join(allowed)}",
+                      file=sys.stderr)
+                sys.exit(1)
+            offsets[stream] = float(ms)
+        return offsets
+
+    review = SessionReview(_session_dir(args.data_root, args.session),
+                           offsets_ms=parse(args.offset, STREAMS, "--offset"),
+                           label_offsets_ms=parse(args.label_offset, LABELLED, "--label-offset"),
+                           raw_timings=args.raw_timings)
+    try:
+        path, n = review.write(args.output or f"{args.session}_review.webm", start_s=args.start,
+                               duration_s=args.duration, fps=args.fps, window_ms=args.window_ms)
+    finally:
+        review.close()
+    print(f"{n} frames -> {path}")
 
 
 def cmd_train(args) -> None:
@@ -670,6 +694,15 @@ def cmd_train(args) -> None:
         config["resume"] = args.resume
     if args.experiment_name:
         config["name"] = args.experiment_name
+    if args.pretrained:
+        config["pretrained"] = os.path.abspath(args.pretrained)
+    if args.seed is not None:
+        # a seeded run gets its own output directory (<experiment>_seed<N>) unless -expn names one
+        config["seed"] = args.seed
+        if not args.experiment_name:
+            config["name"] = f"{config.get('name') or config.get('exp_name')}_seed{args.seed}"
+        if "exp_name" in config:  # YOLOX and RVT name their output after it (ultralytics rejects unknown keys)
+            config["exp_name"] = config["name"]
     if args.fp16:
         config["fp16"] = True
         config["amp"] = True
@@ -722,16 +755,22 @@ def cmd_train(args) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    shared = argparse.ArgumentParser(add_help=False)
-    shared.add_argument(
-        "--data-root", metavar="PATH",
-        help="Override data root directory (default: $NERVE_DATA_ROOT or ~/.nerve/data/)",
-    )
+    def data_root_parent(default):
+        p = argparse.ArgumentParser(add_help=False)
+        p.add_argument(
+            "--data-root", metavar="PATH", default=default,
+            help="Override data root directory (default: $NERVE_DATA_ROOT or ~/.nerve/data/)",
+        )
+        return p
+
+    # Subcommands accept --data-root too, but must not overwrite a value given
+    # before the subcommand (`nerve --data-root X list`) with their own default.
+    shared = data_root_parent(argparse.SUPPRESS)
 
     parser = argparse.ArgumentParser(
         prog="nerve",
         description="NERVE dataset toolkit — download, explore, process, train",
-        parents=[shared],
+        parents=[data_root_parent(None)],
     )
 
     subs = parser.add_subparsers(dest="command")
@@ -755,6 +794,19 @@ def main(argv: list[str] | None = None) -> None:
     p_dl.add_argument("--dry-run", action="store_true",
                       help="Show what would be downloaded without downloading")
 
+    # --- download-pretrained ---
+    p_dlp = subs.add_parser("download-pretrained",
+                            help="Download the pretrained weights of the DVS-only vs DVS+Radar comparison from 4TU")
+    p_dlp.add_argument("names", nargs="*", metavar="NAME",
+                       help="Models to download, e.g. yolov8n_evk4_dvs-radar (see --list)")
+    p_dlp.add_argument("--model", help="yolov8n, yolox-tiny, reyolov8n or rvt-tiny")
+    p_dlp.add_argument("--camera", help="davis346 or evk4")
+    p_dlp.add_argument("--input", help="dvs or dvs-radar")
+    p_dlp.add_argument("--all", action="store_true", help="Download every model")
+    p_dlp.add_argument("--list", action="store_true", help="List the models and their test scores; download nothing")
+    p_dlp.add_argument("--dest", metavar="PATH", default=None,
+                       help="Target folder (default: $NERVE_PRETRAINED or ~/.nerve/pretrained/)")
+
     # --- generate ---
     p_gen = subs.add_parser("generate", help="Generate training dataset",
                             parents=[shared])
@@ -771,6 +823,28 @@ def main(argv: list[str] | None = None) -> None:
                        help="Append to an existing dataset instead of failing")
     p_gen.add_argument("--verbose", "-v", action="store_true",
                        help="Enable verbose output")
+    p_gen.add_argument("--jobs", "-j", nargs="?", const="auto", metavar="N",
+                       help="Generate N sessions at a time, each in a process of its own, and merge "
+                            "them into the same dataset as without --jobs; 'auto' (or no N): as many "
+                            "as the CPUs and the memory allow. Rerun the command to finish an "
+                            "interrupted run")
+    p_gen.add_argument("--shard", metavar="I/M",
+                       help="Generate only share I (0 to M-1) of M of the sessions, without merging "
+                            "(one array task each on a cluster; combines with --jobs, default auto); "
+                            "then `nerve merge` with the same --dest and --split-label")
+    p_gen.add_argument("--keep-parts", action="store_true",
+                       help="With --jobs: keep the per-session parts (hard links into the dataset) "
+                            "after merging them")
+
+    # --- merge ---
+    p_merge = subs.add_parser(
+        "merge", help="Merge the sessions of `nerve generate --shard` (or of an interrupted "
+                      "--jobs run) into the dataset", parents=[shared])
+    p_merge.add_argument("--dest", required=True, help="--dest of the nerve generate runs")
+    p_merge.add_argument("--split-label", help="--split-label of the nerve generate runs")
+    p_merge.add_argument("--keep-parts", action="store_true",
+                         help="Keep the per-session parts after merging them")
+    p_merge.add_argument("--verbose", "-v", action="store_true", help="Enable verbose output")
 
     # --- enrich ---
     subs.add_parser(
@@ -806,7 +880,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     p_prc.add_argument(
         "--backend", default=None,
-        help="Source radar backend identifier (e.g. pycore). Defaults "
+        help="Source radar backend identifier. Defaults "
              "to the first registered non-cached backend.",
     )
     p_prc.add_argument(
@@ -868,6 +942,48 @@ def main(argv: list[str] | None = None) -> None:
         help="Stop rendering at this timestamp (ms)",
     )
 
+    # --- review ---
+    p_rev = subs.add_parser(
+        "review",
+        help="Render a synchronized multi-sensor review video of a session "
+             "(events, depth, radar and annotations at the same instant)",
+        parents=[shared],
+    )
+    p_rev.add_argument("--session", type=str, required=True, help="Session name.")
+    p_rev.add_argument(
+        "-o", "--output", type=str, default=None,
+        help="Output video, .webm (plays in browsers and VS Code) or .mp4 "
+             "(default: SESSION_review.webm)",
+    )
+    p_rev.add_argument(
+        "--start", type=float, default=0.0,
+        help="Start, in seconds after the first camera stream starts (default: 0)",
+    )
+    p_rev.add_argument(
+        "--duration", type=float, default=None,
+        help="Length in seconds (default: until the last stream ends)",
+    )
+    p_rev.add_argument("--fps", type=float, default=30.0, help="Frames per second (default: 30)")
+    p_rev.add_argument(
+        "--window-ms", type=float, default=None,
+        help="Event accumulation window in ms (default: one frame, 1000/fps)",
+    )
+    p_rev.add_argument(
+        "--offset", action="append", metavar="STREAM=MS",
+        help="Shift a stream (data and labels) on the host clock to try a timing correction, "
+             "e.g. davis=-40 (streams: davis, prophesee, rgb, ti_radar, infineon_radar). Repeatable.",
+    )
+    p_rev.add_argument(
+        "--label-offset", action="append", metavar="CAMERA=MS",
+        help="Show a camera's labels later (positive) or earlier than its own data, to check the "
+             "label timing, e.g. davis=200 (cameras: davis, prophesee, rgb). Repeatable.",
+    )
+    p_rev.add_argument(
+        "--raw-timings", action="store_true",
+        help="Place the event cameras by timings.json alone, without the empirical stream delay "
+             "the dataset uses to pair them with the RGB labels.",
+    )
+
     # --- reconstruct ---
     p_rec = subs.add_parser(
         "reconstruct",
@@ -924,6 +1040,11 @@ def main(argv: list[str] | None = None) -> None:
                          help="Path to checkpoint to resume training from")
     p_train.add_argument("-expn", "--experiment-name", type=str, default=None,
                          help="Experiment name (overrides config)")
+    p_train.add_argument("--pretrained", type=str, default=None,
+                         help="Weights to start from (overrides the experiment's pretrained)")
+    p_train.add_argument("--seed", type=int, default=None,
+                         help="Random seed (overrides config); the run is named <experiment>_seed<N> "
+                              "unless -expn is given")
     p_train.add_argument("--verbose", "-v", action="store_true",
                          help="Verbose output")
     p_train.add_argument("--fp16", action="store_true",
@@ -943,14 +1064,20 @@ def main(argv: list[str] | None = None) -> None:
         cmd_list(args)
     elif args.command == "download":
         cmd_download(args)
+    elif args.command == "download-pretrained":
+        cmd_download_pretrained(args)
     elif args.command == "enrich":
         cmd_enrich(args)
     elif args.command == "precompute-radar-cache":
         cmd_precompute_radar_cache(args)
     elif args.command == "generate":
         cmd_generate(args)
+    elif args.command == "merge":
+        cmd_merge(args)
     elif args.command == "visualize":
         cmd_visualize(args)
+    elif args.command == "review":
+        cmd_review(args)
     elif args.command == "reconstruct":
         cmd_reconstruct(args)
     elif args.command == "train":

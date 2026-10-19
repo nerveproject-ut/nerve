@@ -27,6 +27,7 @@ class YOLOv8Base(BaseConfig):
         self.model = 'yolov8n.yaml'  # Model architecture file
         self.pretrained = 'yolov8n.pt'  # Pretrained weights (or None)
         self.freeze = None  # Freeze first N layers (None = no freezing)
+        self.seed = 1
         
         # YOLOv8 Training Parameters
         self.imgsz = 416

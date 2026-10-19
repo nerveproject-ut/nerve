@@ -89,6 +89,7 @@ class Exp(ReYOLOv8Base):
         # These augmentations are specifically designed for event camera data
         self.flip = 0.5                # [TUNE]: Horizontal flip probability
         self.invert = 0.0              # [TUNE]: Polarity inversion
+        self.event_channels = 5    # polarity augmentations (invert, suppress) on the 5 VTEI bins only, not the radar
         self.suppress = 0.0            # [TUNE]: Random polarity suppression
         self.positive = 0.0            # [TUNE]: Positive polarity suppression
         self.zoom_out = 0.0            # [TUNE]: Zoom out probability

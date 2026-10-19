@@ -3,7 +3,7 @@ RVT (Recurrent Vision Transformer) base configuration.
 Extends BaseConfig with RVT-specific parameters for event camera data.
 
 RVT uses PyTorch Lightning + Hydra configuration system.
-This class bridges PEGMA's experiment system with RVT's config format.
+This class bridges NERVE's experiment system with RVT's config format.
 """
 
 import os
@@ -130,7 +130,10 @@ class RVTBase(BaseConfig):
         self.exp_name = os.path.splitext(os.path.basename(__file__))[0]
         
         # Pretrained Weights / Checkpoints
-        # For fine-tuning from pretrained weights (e.g., rvt-t.ckpt):
+        # For fine-tuning from pretrained weights. The RVT authors publish theirs, e.g. RVT-Tiny
+        # https://download.ifi.uzh.ch/rpg/RVT/checkpoints/1mpx/rvt-t.ckpt (1 Mpx: 20 channels =
+        # stacked histogram, 10 bins, 3 classes) and .../checkpoints/gen1/rvt-t.ckpt (Gen1, 2 classes).
+        # Tensors whose shape does not match this model (input layer, class head) are not loaded.
         self.pretrained = None  # Path to local checkpoint file (e.g., '/home/user/weights/rvt-t.ckpt')
         self.resume_only_weights = True  # True = load only weights (fine-tuning), False = resume full state
         
@@ -139,9 +142,10 @@ class RVTBase(BaseConfig):
         self.wandb_runpath = None  # Resume existing W&B run (e.g., 'user/project/run_id')
         
         # W&B
-        self.wandb_group_name = 'pegma-rvt'
+        self.wandb_group_name = 'nerve-rvt'
         self.wandb_project_name = 'RVT'
-    
+        self.seed = 1
+        
     def get_input_channels(self):
         """Calculate input channels based on event representation and channel selection."""
         # If select_channels is set, use that directly (overrides automatic calculation)
@@ -289,7 +293,7 @@ class RVTBase(BaseConfig):
     
     def to_hydra_config(self) -> dict:
         """
-        Convert PEGMA config to RVT's Hydra configuration structure.
+        Convert NERVE config to RVT's Hydra configuration structure.
         This creates a nested dictionary that can be written as YAML files
         for RVT's Hydra configuration system.
         
@@ -303,7 +307,7 @@ class RVTBase(BaseConfig):
         return {
             # Top-level keys that match RVT's general.yaml structure
             'reproduce': {
-                'seed_everything': self.seed if self.seed != 0 else None,
+                'seed_everything': self.seed,  # None leaves the run unseeded; 0 is a seed like any other
                 'deterministic_flag': self.deterministic,
                 'benchmark': False,
             },
@@ -372,7 +376,7 @@ class RVTBase(BaseConfig):
                 'project_name': self.wandb_project_name,
             },
             'dataset': {
-                'name': 'pegma',
+                'name': 'nerve',
                 'path': self.dataset_path,
                 'ev_repr_name': self.ev_repr_name,
                 'sequence_length': self.sequence_length,
@@ -511,7 +515,7 @@ class RVTBase(BaseConfig):
                     'confidence_threshold': self.confidence_threshold,
                     'nms_threshold': self.nms_threshold,
                 },
-                # Distance estimation extension (PEGMA-specific)
+                # Distance estimation extension (NERVE-specific)
                 'distance': {
                     'enable': self.process_distance,
                     'nbins': self.nbins,

@@ -137,7 +137,7 @@ def convert_hdf5_to_png(hdf5_file, output_path, key='events', normalize=True, ve
 
 def convert_dataset(input_dir, output_dir, source_name, splits, key='events', verbose=False):
     """
-    Convert entire PEGMA HDF5 dataset to PNG images.
+    Convert entire NERVE HDF5 dataset to PNG images.
     
     Args:
         input_dir: Input directory with HDF5 files
@@ -264,7 +264,7 @@ def main():
         epilog="""
 Examples:
   # Convert entire dataset
-  python hdf5_to_png.py -i /pegma_output -o /png_output -s prophesee
+  python hdf5_to_png.py -i /nerve_output -o /png_output -s prophesee
 
   # Convert with specific key
   python hdf5_to_png.py -i /input -o /output -s prophesee --key 1mp

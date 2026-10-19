@@ -100,14 +100,18 @@ class DataSource(abc.ABC):
         last_data = None
         while self.actual_time_ms <= self.target_time_ms - frame_period:
             last_data = next(self)
-            self.actual_time_ms += frame_period
-        
+            self.actual_time_ms += self._time_to_next_frame_ms(frame_period)
+
         if (self.target_time_ms - self.actual_time_ms)/frame_period > 0.5:
             last_data = next(self)
-            self.actual_time_ms += frame_period
+            self.actual_time_ms += self._time_to_next_frame_ms(frame_period)
 
         if return_frame:
             return last_data
+
+    def _time_to_next_frame_ms(self, frame_period):
+        """Time from the frame just read to the next one: one frame period, unless the source lost frames."""
+        return frame_period
     
     @abc.abstractmethod
     def StoreData(self, data, directory_path:str, index:int) -> str:
@@ -438,6 +442,24 @@ class DAVIS_source(DVS_Source):
         super().__init__(settings, transformation_function, verbose)
 
 
+def _radar_frame_slots(radar_dir, num_frames):
+    """Offset of every frame from the first, in frame periods, from the sequence numbers in the recording's
+    data.h5; None (frames evenly spaced) if no frame was lost or the recording has no sequence numbers."""
+    path = os.path.join(radar_dir, 'captured_data', 'set000', 'data.h5')
+    if not os.path.isfile(path):
+        return None
+    with h5py.File(path, 'r') as f:
+        if 'radar/dataset_1/sequencenumbers' not in f:
+            return None
+        seq = f['radar/dataset_1/sequencenumbers'][:].astype(np.int64).ravel()
+    if len(seq) != num_frames or np.any(np.diff(seq) < 1):
+        print(f"{path}: the sequence numbers do not match the {num_frames} radar frames; frames placed evenly",
+              file=sys.stderr)
+        return None
+    slots = seq - seq[0]
+    return slots if slots[-1] != num_frames - 1 else None
+
+
 class Radar_source(DataSource):
     def __init__(self, settings: dict, transformation_function=None) -> None:
         super().__init__(settings, transformation_function)
@@ -461,6 +483,27 @@ class Radar_source(DataSource):
 
         self.radar_dilation = settings.get('radar_dilation', 0)
 
+        # Optional radar renderings beyond the distance image (all uint8, output_shape):
+        #   speed   - speed of each return (|velocity|, 0..max_speed m/s), dilated like the distance image
+        #   pillar  - each return drawn as a person-sized box at its depth: from pillar_y_range (radar
+        #             frame, y points down: head to floor) and +-pillar_half_width laterally; nearer
+        #             returns are brighter (255 * (1 - distance / max_dist))
+        #   history - decaying memory of where the radar saw returns: max(now, history_decay * previous)
+        # radar_extra_channels lists the renderings that sequence datasets append after the distance
+        # channel; radar_render selects what the radar PNG (and the fused PNG) holds.
+        self.radar_extra_channels = list(settings.get('radar_extra_channels', []))
+        self.radar_render = settings.get('radar_render', 'distance')
+        unknown = [c for c in self.radar_extra_channels + [self.radar_render]
+                   if c not in ('distance', 'speed', 'pillar', 'history')]
+        if unknown:
+            raise ValueError(f"unknown radar rendering(s) {unknown}: use distance, speed, pillar or history")
+        self.max_speed = settings.get('max_speed', 2.0)
+        self.pillar_y_range = settings.get('pillar_y_range', [-0.6, 1.3])
+        self.pillar_half_width = settings.get('pillar_half_width', 0.25)
+        self.history_decay = settings.get('history_decay', 0.85)
+        self._history = None
+        self._history_idx = None
+
         self.resize_height_ratio = self.output_shape[1] / self.mapping.dst.height
         self.resize_width_ratio = self.output_shape[0] / self.mapping.dst.width
 
@@ -473,7 +516,7 @@ class Radar_source(DataSource):
 
         assert os.path.isdir(settings['data_path']), "Apparently, the radar directory located at {} doesn't exist..".format(settings['data_path'])
 
-        # An explicit backend name in settings (e.g. "cached" or "pycore")
+        # An explicit backend name in settings (e.g. "cached" or "my_backend")
         # bypasses the automatic cached-then-source fallback chain.  When
         # not specified, open_recording tries each registered backend in
         # registration order: the cached backend first (a precomputed
@@ -494,9 +537,32 @@ class Radar_source(DataSource):
         else:
             self.frame_period_ms = self._backend.get_frame_period() * 1e3
 
+        # Frames are placed by their sequence numbers: frame k lies (seq_k - seq_0) frame periods after the
+        # first, so lost frames leave a gap and the frames after them keep their time (2023-12-15_15-27-21 lost
+        # 44). The sequence numbers come from the capture board's byte counter, which counts lost frames too;
+        # the stored timestamps follow the host's arrival times instead.
+        self._slots = _radar_frame_slots(settings['data_path'], self._num_frames)
+        self._last_data = None
+
     def GetFramePeriod_ms(self):
         return self.frame_period_ms
-    
+
+    def TotalNumberOfFrames(self):
+        """Frame periods that the recording spans, lost frames included."""
+        return self._num_frames if self._slots is None else int(self._slots[-1]) + 1
+
+    def _time_to_next_frame_ms(self, frame_period):
+        i = self._frame_idx  # the frame just read is i - 1
+        if self._slots is None or not 0 < i < self._num_frames:
+            return frame_period
+        return frame_period * int(self._slots[i] - self._slots[i - 1])
+
+    def Time_forward_ms(self, deltatime_ms, return_frame=True):
+        data = super().Time_forward_ms(deltatime_ms, return_frame)
+        if data is None and return_frame:
+            data = self._last_data  # no new frame in this step (frames were lost): the latest one again
+        return data
+
     def __next__(self):
         if self._frame_idx >= self._num_frames:
             raise StopIteration
@@ -506,7 +572,8 @@ class Radar_source(DataSource):
         velocities = points[:, 3:] if points.shape[1] > 3 else np.empty((len(points), 0))
         coords = points[:, :3] if points.shape[1] >= 3 else points
         self._frame_idx += 1
-        return (idx, 0, coords, velocities, fft)
+        self._last_data = (idx, 0, coords, velocities, fft)
+        return self._last_data
 
     def __len__(self):
         return self._num_frames
@@ -546,6 +613,82 @@ class Radar_source(DataSource):
 
         return point_cloud_frame
 
+    def _project_scaled(self, points):
+        """Pixel coordinates (scaled to output_shape), distances and visibility of 3-D radar points."""
+        pixels, distances = mapPoints(points, self.mapping)
+        visible = ((pixels[:, 0] >= 0) & (pixels[:, 0] < self.space_shape[0]) &
+                   (pixels[:, 1] >= 0) & (pixels[:, 1] < self.space_shape[1]))
+        scaled = np.stack([pixels[:, 0] * self.resize_width_ratio, pixels[:, 1] * self.resize_height_ratio], 1)
+        return scaled, distances, visible
+
+    def render_speed(self, points, velocities):
+        h, w = self.output_shape[1], self.output_shape[0]
+        frame = np.zeros((h, w), np.uint8)
+        if len(points) == 0 or velocities is None or velocities.shape[1] == 0:
+            return frame
+        pix, _, vis = self._project_scaled(points)
+        speed = np.clip(np.linalg.norm(velocities[:, :3], axis=1) / self.max_speed * 255, 0, 255)
+        for (x, y), v in zip(pix[vis], speed[vis]):
+            c, r = min(int(x), w - 1), min(int(y), h - 1)
+            frame[r, c] = max(frame[r, c], int(v))
+        if self.radar_dilation > 0 and frame.any():
+            k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (self.radar_dilation, self.radar_dilation))
+            frame = cv2.dilate(frame, k)
+        return frame
+
+    def render_pillar(self, points):
+        h, w = self.output_shape[1], self.output_shape[0]
+        frame = np.zeros((h, w), np.uint8)
+        if len(points) == 0:
+            return frame
+        pts = np.asarray(points, np.float32)[:, :3]
+        n = len(pts)
+        top, bottom, left, right = pts.copy(), pts.copy(), pts.copy(), pts.copy()
+        top[:, 1], bottom[:, 1] = self.pillar_y_range
+        left[:, 0] -= self.pillar_half_width
+        right[:, 0] += self.pillar_half_width
+        pix, dist, _ = self._project_scaled(np.concatenate([pts, top, bottom, left, right]))
+        pix, dist = pix.reshape(5, n, 2), dist.reshape(5, n)
+        _, _, vis = self._project_scaled(pts)
+        nearness = np.clip((1.0 - dist[0] / self.max_distance) * 255, 1, 255)
+        for i in np.nonzero(vis)[0]:
+            c0, c1 = sorted((pix[3, i, 0], pix[4, i, 0]))
+            r0, r1 = sorted((pix[1, i, 1], pix[2, i, 1]))
+            c0, c1 = max(int(c0), 0), min(int(np.ceil(c1)), w - 1)
+            r0, r1 = max(int(r0), 0), min(int(np.ceil(r1)), h - 1)
+            if c1 >= c0 and r1 >= r0:
+                np.maximum(frame[r0:r1 + 1, c0:c1 + 1], int(nearness[i]), out=frame[r0:r1 + 1, c0:c1 + 1])
+        return frame
+
+    def render_history(self, distance_frame, frame_idx=None):
+        """Decaying radar memory, advanced once per radar frame (in order): repeated calls for the
+        same frame_idx (the PNG path stores the radar frame twice) return the same image."""
+        if frame_idx is not None and frame_idx == self._history_idx:
+            return self._history.astype(np.uint8)
+        now = (np.asarray(distance_frame) > 0).astype(np.float32) * 255.0
+        decay = self.history_decay
+        if self._slots is not None and frame_idx is not None and self._history_idx is not None:
+            lost = int(self._slots[frame_idx] - self._slots[self._history_idx]) - (frame_idx - self._history_idx)
+            if lost > 0:  # the memory also fades over the frames the radar lost
+                decay = decay ** (1 + lost)
+        self._history = now if self._history is None else np.maximum(now, self._history * decay)
+        self._history_idx = frame_idx
+        return self._history.astype(np.uint8)
+
+    def render_extra_channels(self, points, velocities, distance_frame, frame_idx=None):
+        """The template's radar_extra_channels for one radar frame (list of uint8 frames)."""
+        out = []
+        for name in self.radar_extra_channels:
+            if name == 'speed':
+                out.append(self.render_speed(points, velocities))
+            elif name == 'pillar':
+                out.append(self.render_pillar(points))
+            elif name == 'history':
+                out.append(self.render_history(distance_frame, frame_idx))
+            elif name == 'distance':
+                out.append(np.asarray(distance_frame, np.uint8))
+        return out
+
     def StoreData(self, data, directory_path:str, index:int):
         (idx, ts, points, vels, fft) = data
         pc_frame = self.create_frame_from_points(points)
@@ -556,6 +699,14 @@ class Radar_source(DataSource):
             if self.radar_dilation > 0 and np.count_nonzero(back_frame) > 0:
                 from nerve.generation.creator import dilate_sparse_radar
                 back_frame = dilate_sparse_radar(back_frame, kernel_size=self.radar_dilation)
+
+            # radar PNG (and fused PNG) content: the distance image or another rendering
+            if self.radar_render == 'pillar':
+                back_frame = self.render_pillar(points)
+            elif self.radar_render == 'history':
+                back_frame = self.render_history(back_frame, idx)
+            elif self.radar_render == 'speed':
+                back_frame = self.render_speed(points, vels)
 
             frame_name = 'point_cloud_img__' + str(index).zfill(10) + '.png'
             frame_path = os.path.join(directory_path, frame_name)
@@ -599,13 +750,14 @@ class RGB_annotations_source(DataSource):
     
     def __next__(self):
         annIds = self.annotations.getAnnIds(imgIds=[self.current_index], catIds=self.classes)
+        # Advance even when the frame has no (filtered) annotation; otherwise the
+        # index stays on that frame and every later frame of the session is unlabelled.
+        self.current_index += 1
         if len(annIds) == 0:
             return None
-        
+
         # let's load the annotations for this frame.
-        anns = self.annotations.loadAnns(annIds)
-        self.current_index += 1
-        return anns
+        return self.annotations.loadAnns(annIds)
     
     def Close(self):
         del self.annotations

@@ -205,8 +205,8 @@ def parse_args():
     parser.add_argument('--half', action='store_true',
                         help='Use FP16 half-precision inference')
 
-    parser.add_argument('--project', default=REYOLOV8_DIR / 'runs' / 'eval',
-                        help='Save results under project/name')
+    parser.add_argument('--project', default=Path('runs/reyolov8/eval'),
+                        help='Save results under project/name (default: runs/reyolov8/eval in the current directory)')
     parser.add_argument('--name', default='exp', help='Experiment name')
     parser.add_argument('--exist_ok', action='store_true',
                         help='Allow overwriting existing project/name directory')

@@ -88,6 +88,8 @@ def all_sessions(
         merged = dict(entry)
         if name in cache:
             merged.update(cache[name])
+            # keep registry-only statistics (max_persons_at_once) that session_metadata.json lacks
+            merged["aggregate"] = {**entry.get("aggregate", {}), **cache[name].get("aggregate", {})}
         sessions.append(SessionInfo.from_entry(name, merged))
     return sessions
 
@@ -145,11 +147,14 @@ def filter_sessions(
         split: Restrict to a specific split (train/val/test).
         min_duration: Minimum recording duration in seconds.
         max_duration: Maximum recording duration in seconds.
-        min_persons: Minimum number of unique persons detected (aggregate).
+        min_persons: Minimum number of people labelled at the same time, in frames that add up to
+                     at least one second (``aggregate["max_persons_at_once"]``; the number of person
+                     track IDs, ``unique_persons_detected``, over-counts people because tracks break).
         categories: Session must contain annotations for all these categories
                     in at least one POV.
         sensors: Session must have all these sensors available. Valid names:
-                 davis346, evk4, ti_radar, l515_rgb, l515_depth.
+                 davis346, evk4, ti_radar, infineon_radar, l515_depth, l515_rgb
+                 (l515_rgb: labels in RGB space; the RGB video itself is not distributed).
         groups: Restrict to specific recording groups (e.g. ["2023_10_26"]).
         max_size_gb: Maximum archive size in GB.
         names: Restrict to a specific list of session names.
@@ -182,19 +187,27 @@ def filter_sessions(
     if min_persons is not None:
         sessions = [
             s for s in sessions
-            if s.aggregate.get("unique_persons_detected", 0) >= min_persons
+            if s.aggregate.get("max_persons_at_once", s.aggregate.get("unique_persons_detected", 0)) >= min_persons
         ]
 
     if categories is not None:
         def has_categories(session: SessionInfo) -> bool:
             for pov_data in session.annotations.values():
-                cats = set(pov_data.get("categories", {}).keys())
+                # registry and session_metadata.json store "annotations_per_category"
+                cats = set(pov_data.get("annotations_per_category",
+                                        pov_data.get("categories", {})).keys())
                 if all(c in cats for c in categories):
                     return True
             return False
         sessions = [s for s in sessions if has_categories(s)]
 
     if sensors is not None:
+        known = {name for s in all_sessions(data_root=data_root) for name in s.sensors_available}
+        unknown = sorted(set(sensors) - known)
+        if unknown:
+            raise ValueError(f"unknown sensor name(s) {', '.join(unknown)}; valid names: "
+                             f"{', '.join(sorted(known))}")
+
         def has_sensors(session: SessionInfo) -> bool:
             avail = session.sensors_available
             return all(avail.get(sensor, False) for sensor in sensors)

@@ -43,6 +43,7 @@ class ImageReconstructor:
         self.crop = CropParameters(self.width, self.height, self.model.num_encoders)
 
         self.last_states_for_each_channel = {'grayscale': None}
+        self.last_correct_frame = self.last_correct_state = None  # last output without NaN (see update_reconstruction)
 
         if self.perform_color_reconstruction:
             self.crop_halfres = CropParameters(int(width / 2), int(height / 2),
@@ -90,9 +91,13 @@ class ImageReconstructor:
                     self.last_correct_frame = f
                     self.last_correct_state = s
                 else:
-                    warnings.warn("The given tensor of events, for some reason, did't behave correctly.. Using last one instead.") 
-                    new_predicted_frame =self.last_correct_frame
-                    states = self.last_correct_state
+                    warnings.warn("The given tensor of events, for some reason, did't behave correctly.. Using last one instead.")
+                    if self.last_correct_frame is None:  # no correct frame yet: start from a blank one
+                        new_predicted_frame = torch.zeros_like(f)
+                        states = self.last_states_for_each_channel[channel]
+                    else:
+                        new_predicted_frame = self.last_correct_frame
+                        states = self.last_correct_state
                     
 
                 if self.no_recurrent:

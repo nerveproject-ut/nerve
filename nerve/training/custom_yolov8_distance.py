@@ -114,7 +114,9 @@ class DistanceDetectionHead(Detect):
         for i in range(self.nl):
             dist_out = self.cv4[i](raw_features[i])
             dist_preds.append(dist_out)
-        
+        # Kept so that a loss on eval-mode outputs (validation loss) needs no second forward
+        self._inference_dist_logits = dist_preds
+
         # Convert distance logits to distance values
         distances = []
         for dist_out in dist_preds:
@@ -228,7 +230,8 @@ class DistanceDetectionHead(Detect):
         """
         state = self.__dict__.copy()
         # Remove intermediate tensor attributes that shouldn't be serialized
-        state.pop('_dist_preds', None)
+        for k in ('_dist_preds', '_inference_distances', '_inference_dist_logits'):
+            state.pop(k, None)
         return state
     
     def __setstate__(self, state):
@@ -238,6 +241,8 @@ class DistanceDetectionHead(Detect):
         self.__dict__.update(state)
         # Initialize any attributes that were excluded from serialization
         self._dist_preds = None
+        self._inference_distances = None
+        self._inference_dist_logits = None
 
 
 class YOLOv8WithDistance(DetectionModel):
@@ -414,7 +419,14 @@ class YOLOv8WithDistance(DetectionModel):
             if isinstance(first_elem, list):
                 need_reforward = False
             elif isinstance(first_elem, torch.Tensor):
+                head = self.model[-1]
                 if first_elem.dim() == 4:
+                    need_reforward = False
+                elif isinstance(preds[1], list) and getattr(head, '_inference_dist_logits', None) is not None:
+                    # Eval-mode output (y, x) (validation loss): x holds the per-level detection
+                    # maps, the distance logits were kept by the head. A second forward in train
+                    # mode would update BatchNorm statistics with validation data.
+                    preds = (preds[1], head._inference_dist_logits)
                     need_reforward = False
                 else:
                     need_reforward = True

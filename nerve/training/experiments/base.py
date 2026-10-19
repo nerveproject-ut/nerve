@@ -82,13 +82,13 @@ class BaseConfig(ABC):
         
         # Other
         self.verbose = True
-        self.seed = 0
+        self.seed = 1
         self.deterministic = True
         self.exist_ok = False  # Overwrite existing experiment
         
         # Weights & Biases
         self.use_wandb = False
-        self.wandb_project = 'pegma-training'
+        self.wandb_project = 'nerve-training'
         self.wandb_name = None  # Will use exp_name if None
     
     @abstractmethod

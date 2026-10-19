@@ -9,12 +9,10 @@ consistency with YOLOX evaluation methodology.
 import torch
 import numpy as np
 from pathlib import Path
-import json
-import tempfile
 
 try:
     from ultralytics.models.yolo.detect import DetectionValidator
-    from ultralytics.utils import LOGGER, ops
+    from ultralytics.utils import LOGGER, nms, ops
     from ultralytics.utils.metrics import ConfusionMatrix, DetMetrics, box_iou
 except ImportError:
     raise ImportError("YOLOv8 (ultralytics) is not installed. Install with: pip install ultralytics")
@@ -100,9 +98,37 @@ class DistanceDetectionValidator(DetectionValidator):
             self._coco_dir = None
     
     def postprocess(self, preds):
-        """Post-process predictions with NMS, delegating to the parent implementation."""
-        return super().postprocess(preds)
+        """Post-process predictions with NMS.
+
+        The distance head appends a distance channel (in metres) after the class scores.
+        The parent calls NMS with nc=0, which infers the class count from the channel
+        count and would score that channel as a second class; pass the real class count
+        so the distance travels in the 'extra' column instead.
+        """
+        if not self.process_distance:
+            return super().postprocess(preds)
+        outputs = nms.non_max_suppression(
+            preds,
+            self.args.conf,
+            self.args.iou,
+            nc=self.nc,
+            multi_label=True,
+            agnostic=self.args.single_cls or self.args.agnostic_nms,
+            max_det=self.args.max_det,
+            end2end=self.end2end,
+        )
+        return [{"bboxes": x[:, :4], "conf": x[:, 4], "cls": x[:, 5], "extra": x[:, 6:]} for x in outputs]
     
+    def pred_to_json(self, predn, pbatch):
+        """COCO json entries as the parent writes them (--save-json), plus the predicted distance (m) of every
+        detection, which nerve.training.coco_subsets scores as the distance MAE."""
+        n0 = len(self.jdict)
+        super().pred_to_json(predn, pbatch)
+        extra = predn.get("extra") if self.process_distance else None
+        if extra is not None and extra.shape[-1] >= 1:
+            for entry, dist in zip(self.jdict[n0:], extra[:, 0].tolist()):
+                entry["distance"] = round(dist, 4)
+
     def update_metrics(self, preds, batch):
         """
         Update metrics with predictions and batch.
@@ -177,16 +203,23 @@ class DistanceDetectionValidator(DetectionValidator):
             idx = batch_idx_dev == si
             gt_boxes_i = gt_boxes_dev[idx]
             gt_distances_i = gt_distances_dev[idx]
-            
+
             if len(gt_boxes_i) == 0:
                 continue
-            
+
+            # Predictions are in the (letterboxed, possibly rectangular) input image;
+            # bring the normalised xywh targets into the same pixel space.
+            imgsz = batch['img'].shape[2:]
+            gt_xyxy_i = ops.xywh2xyxy(gt_boxes_i) * torch.tensor(imgsz, device=device)[[1, 0, 1, 0]]
             self._compute_distance_errors(
-                pred_boxes, pred_distances, 
-                gt_boxes_i, gt_distances_i
+                pred_boxes, pred_distances,
+                gt_xyxy_i, gt_distances_i
             )
             
-            if COCO_EVAL_AVAILABLE:
+            # The COCO-style ADE is computed for standalone validations (and the trainer's final
+            # validation of best.pt), not for the validation after every epoch: it does not enter
+            # the checkpoint choice, and scoring every prediction each epoch would make training 2-4x slower
+            if COCO_EVAL_AVAILABLE and not self.training:
                 img_id = si
                 if img_ids is not None and si < len(img_ids):
                     img_path = img_ids[si] if isinstance(img_ids, list) else str(img_ids)
@@ -195,8 +228,11 @@ class DistanceDetectionValidator(DetectionValidator):
                     except (ValueError, IndexError):
                         img_id = hash(img_path) % (10**9)
                 
+                # COCO ground truth is in original image coordinates
+                pred_boxes_orig = ops.scale_boxes(imgsz, pred_boxes.clone(), batch['ori_shape'][si],
+                                                  ratio_pad=batch['ratio_pad'][si])
                 self._collect_coco_predictions(
-                    pred_boxes, pred_confs, pred_cls, pred_distances,
+                    pred_boxes_orig, pred_confs, pred_cls, pred_distances,
                     img_id, gt_boxes_i, gt_distances_i
                 )
     
@@ -214,49 +250,38 @@ class DistanceDetectionValidator(DetectionValidator):
             gt_boxes: Ground truth boxes (for storing GT)
             gt_distances: Ground truth distances
         """
-        height, width = self.args.imgsz, self.args.imgsz
-        
-        for i in range(len(pred_boxes)):
-            box = pred_boxes[i].cpu().numpy()
-            # Convert xyxy to xywh for COCO format
-            x1, y1, x2, y2 = box
-            w = x2 - x1
-            h = y2 - y1
-            
-            pred_data = {
+        if len(pred_boxes) == 0:
+            return
+        # one transfer per image; xyxy -> xywh in the boxes' own dtype
+        boxes = pred_boxes.detach().cpu().numpy()
+        xywh = np.concatenate([boxes[:, :2], boxes[:, 2:4] - boxes[:, :2]], axis=1).tolist()
+        cls = pred_cls.detach().cpu().tolist()
+        confs = pred_confs.detach().cpu().tolist()
+        dists = pred_distances.detach().cpu().tolist()
+        for bbox, c, score, dist in zip(xywh, cls, confs, dists):
+            self.coco_predictions.append({
                 "image_id": int(img_id),
-                "category_id": int(pred_cls[i].cpu().item()) + 1,  # Convert 0-indexed YOLO to 1-indexed COCO
-                "bbox": [float(x1), float(y1), float(w), float(h)],
-                "score": float(pred_confs[i].cpu().item()),
-                "distance": float(pred_distances[i].cpu().item()),
-            }
-            self.coco_predictions.append(pred_data)
+                "category_id": int(c) + 1,  # Convert 0-indexed YOLO to 1-indexed COCO
+                "bbox": bbox,
+                "score": score,
+                "distance": dist,
+            })
     
     def _compute_distance_errors(self, pred_boxes, pred_distances, gt_boxes, gt_distances):
         """
         Compute distance errors between predictions and ground truth.
         
         Args:
-            pred_boxes: Predicted boxes [N, 4]
+            pred_boxes: Predicted boxes [N, 4], xyxy pixels of the input image
             pred_distances: Predicted distances [N]
-            gt_boxes: Ground truth boxes [M, 4]
+            gt_boxes: Ground truth boxes [M, 4], xyxy pixels of the input image
             gt_distances: Ground truth distances [M]
         """
         if len(pred_boxes) == 0 or len(gt_boxes) == 0:
             return
-        
-        # Convert GT boxes to xyxy if needed (they might be in xywh format)
-        # The GT boxes from batch are typically in xywh normalized format
-        # Scale them to match prediction format
-        height, width = self.args.imgsz, self.args.imgsz
-        if hasattr(gt_boxes, 'shape') and gt_boxes.shape[-1] == 4:
-            # Convert normalized xywh to xyxy pixels
-            gt_boxes_xyxy = ops.xywh2xyxy(gt_boxes.clone())
-            gt_boxes_xyxy[:, [0, 2]] *= width
-            gt_boxes_xyxy[:, [1, 3]] *= height
-        else:
-            gt_boxes_xyxy = gt_boxes
-        
+
+        gt_boxes_xyxy = gt_boxes
+
         # Compute IoU
         iou = box_iou(pred_boxes, gt_boxes_xyxy)
         
@@ -333,12 +358,8 @@ class DistanceDetectionValidator(DetectionValidator):
                 LOGGER.warning("COCO ground truth not available in dataset")
                 return None, None
             
-            # Create COCO detections object
-            _, tmp = tempfile.mkstemp(suffix='.json')
-            with open(tmp, 'w') as f:
-                json.dump(self.coco_predictions, f)
-            
-            coco_dt = coco_gt.loadRes(tmp)
+            # Create COCO detections object (loadRes takes the list itself)
+            coco_dt = coco_gt.loadRes(self.coco_predictions)
             
             # Run Custom_COCOeval
             coco_eval = Custom_COCOeval(coco_gt, coco_dt, 'bbox')
@@ -369,8 +390,8 @@ class DistanceDetectionValidator(DetectionValidator):
         # Standard metrics
         metrics = super().finalize_metrics(*args, **kwargs)
         
-        # Run COCO-style distance evaluation
-        if self.process_distance and COCO_EVAL_AVAILABLE:
+        # Run COCO-style distance evaluation (not during training, see _update_distance_metrics)
+        if self.process_distance and COCO_EVAL_AVAILABLE and not self.training:
             self._coco_ade, self._coco_dir = self._run_coco_distance_evaluation()
         
         # Add distance metrics

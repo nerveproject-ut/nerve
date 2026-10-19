@@ -8,7 +8,7 @@ from omegaconf import DictConfig
 from data.utils.types import ObjDetOutput
 from loggers.wandb_logger import WandbLogger
 from loggers.local_logger import LocalLogger
-from nerve.training.rvt.utils.evaluation.prophesee.visualize.vis_utils import LABELMAP_GEN1, LABELMAP_GEN4_SHORT, LABELMAP_PEGMA, draw_bboxes
+from nerve.training.rvt.utils.evaluation.prophesee.visualize.vis_utils import LABELMAP_GEN1, LABELMAP_GEN4_SHORT, LABELMAP_NERVE, draw_bboxes
 from .viz_base import VizCallbackBase
 
 # Type alias for supported loggers
@@ -30,8 +30,8 @@ class DetectionVizCallback(VizCallbackBase):
             self.label_map = LABELMAP_GEN1
         elif dataset_name == 'gen4':
             self.label_map = LABELMAP_GEN4_SHORT
-        elif dataset_name == 'pegma':
-            self.label_map = LABELMAP_PEGMA
+        elif dataset_name == 'nerve':
+            self.label_map = LABELMAP_NERVE
         else:
             raise NotImplementedError(f"Unknown dataset: {dataset_name}")
 

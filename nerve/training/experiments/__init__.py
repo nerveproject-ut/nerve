@@ -1,5 +1,5 @@
 """
-PEGMA Experiment Configuration System.
+NERVE Experiment Configuration System.
 
 Provides unified base classes for YOLOX, YOLOv8, ReYOLOv8, and RVT experiments.
 

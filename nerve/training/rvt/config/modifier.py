@@ -16,7 +16,7 @@ def dynamically_modify_train_config(config: DictConfig):
         dataset_cfg = config.dataset
 
         dataset_name = dataset_cfg.name
-        assert dataset_name in {'gen1', 'gen4', 'pegma'}
+        assert dataset_name in {'gen1', 'gen4', 'nerve'}
         dataset_hw = get_dataloading_hw(dataset_config=dataset_cfg)
 
         mdl_cfg = config.model
@@ -47,8 +47,8 @@ def dynamically_modify_train_config(config: DictConfig):
                 num_classes = 2
             elif dataset_name == 'gen4':
                 num_classes = 3
-            elif dataset_name == 'pegma':
-                # PEGMA: use num_classes from config if set, otherwise default to 1 (person)
+            elif dataset_name == 'nerve':
+                # NERVE: use num_classes from config if set, otherwise default to 1 (person)
                 num_classes = mdl_cfg.head.get('num_classes', 1)
             else:
                 num_classes = mdl_cfg.head.get('num_classes', 1)

@@ -49,8 +49,11 @@ class RadarBackend(ABC):
         """Extract the radar point cloud for a given frame.
 
         Returns:
-            Array of shape ``(N, D)`` where N is the number of detected points
-            and D contains at least ``[x, y, z, velocity, snr]``.
+            Array of shape ``(N, D)`` with one row per detection and the
+            position ``x, y, z`` (m) in the first three columns; dataset
+            generation treats the remaining columns as velocity. The released
+            radar caches store ``[x, y, z, vx, vy, vz]`` (D = 6), also for
+            frames without detections (shape ``(0, 6)``).
         """
         ...
 

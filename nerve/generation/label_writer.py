@@ -55,9 +55,9 @@ class LabelWriter():
                     "date_created": "2024/01/01"},
                 "licenses": [
                     {
-                        "url": "http://creativecommons.org/licenses/by-nc-sa/2.0/",
+                        "url": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
                         "id": 1,
-                        "name": "Attribution-NonCommercial-ShareAlike License"
+                        "name": "Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0)"
                     }],
                 "images": [],
                 "annotations": [],

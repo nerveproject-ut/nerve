@@ -70,10 +70,20 @@ def download_session(
         return session_dir
 
     archive_path = root / f"{name}.tar.gz"
-    url = _file_download_url(info.uuid)
 
-    if not archive_path.exists():
-        _download_file(url, archive_path, expected_size=info.size_bytes)
+    # A complete archive already in the data root (e.g. downloaded by hand) is verified and
+    # extracted without needing a download link; a shorter one is an interrupted download
+    # and is resumed.
+    have = archive_path.stat().st_size if archive_path.exists() else None
+    if have is not None and info.size_bytes and have < info.size_bytes:
+        print(f"  Resuming download at {have / 1e6:.0f} of {info.size_bytes / 1e6:.0f} MB")
+    if have is None or (info.size_bytes and have < info.size_bytes):
+        if not info.uuid:
+            raise RuntimeError(
+                f"No download link for {name}: the registry has no 4TU file UUID for it "
+                f"(the dataset release has not been linked yet)."
+            )
+        _download_file(_file_download_url(info.uuid), archive_path, expected_size=info.size_bytes)
 
     if verify and info.md5:
         if not _verify_md5(archive_path, info.md5):
@@ -112,9 +122,12 @@ def download_sessions(
     """
     from nerve.registry import total_size, get_session
 
+    root = get_data_root(data_root)
     sessions = [get_session(n) for n in names]
-    total_gb = total_size(sessions)
-    print(f"Downloading {len(names)} sessions ({total_gb:.1f} GB total)")
+    present = {s.name for s in sessions if (root / s.name).is_dir()}
+    missing = [s for s in sessions if s.name not in present]
+    print(f"Downloading {len(missing)} of {len(names)} session(s) ({total_size(missing):.1f} GB)"
+          + (f"; {len(present)} already in {root}" if present else ""))
 
     paths = []
     for name in names:
@@ -122,7 +135,7 @@ def download_sessions(
         p = download_session(name, data_root=data_root, **kwargs)
         paths.append(p)
 
-    print(f"\nDone. {len(paths)} sessions downloaded.")
+    print(f"\nDone: {len(missing)} session(s) downloaded" + (f", {len(present)} already there." if present else "."))
     return paths
 
 
@@ -210,6 +223,11 @@ def download_utils(data_root: str | Path | None = None) -> Path:
     root.mkdir(parents=True, exist_ok=True)
 
     info = get_utils_info()
+    if not info.get("uuid"):
+        raise RuntimeError(
+            "This dataset release has no utils.tar.gz archive. The cross-sensor mapping files ship with "
+            "the package (nerve/data/mappings), and the split, group and statistics of every session are "
+            "in the registry (`nerve list`) and in each session's session_metadata.json.")
     utils_dir = root / "utils"
 
     if utils_dir.is_dir():

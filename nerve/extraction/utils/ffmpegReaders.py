@@ -13,7 +13,11 @@ class VideoReader_x264:
         try:
             video_info = next(s for s in ffmpeg.probe(video_path)['streams'] if s['codec_type'] == 'video')
         except FileNotFoundError:
-            video_info = next(s for s in ffmpeg.probe(video_path, cmd="ffmpeg.ffprobe")['streams'] if s['codec_type'] == 'video')
+            try:  # ffmpeg installed as a snap
+                video_info = next(s for s in ffmpeg.probe(video_path, cmd="ffmpeg.ffprobe")['streams'] if s['codec_type'] == 'video')
+            except FileNotFoundError:
+                raise RuntimeError(f"Reading {video_path} needs the ffmpeg and ffprobe programs, which pip does not "
+                                   "install (e.g. conda install -c conda-forge ffmpeg, or apt install ffmpeg)") from None
         self.width = int(video_info['width'])
         self.height = int(video_info['height'])
         self.totalFrames = int(video_info['nb_frames'])

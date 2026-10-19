@@ -1,5 +1,5 @@
 """
-Unified Visualization Module for PEGMA Training Pipeline.
+Unified Visualization Module for NERVE Training Pipeline.
 
 This module provides consistent visualization utilities for all models:
 - YOLOX

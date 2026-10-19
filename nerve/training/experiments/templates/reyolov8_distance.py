@@ -27,7 +27,7 @@ class Exp(ReYOLOv8Base):
     def __init__(self):
         # Set these to your dataset (must be an HDF5 sequence dataset with a
         # data.yaml describing the train/val/test splits, generated with radar
-        # fusion - see PEGMA dataset generation docs).
+        # fusion - see NERVE dataset generation docs).
         super().__init__(
             dataset_path="/path/to/your/dataset",
             data_yaml="/path/to/your/data.yaml"
@@ -43,8 +43,8 @@ class Exp(ReYOLOv8Base):
         
         # Sequence Parameters
         # IMPORTANT: channels = event_channels + 1 (for radar)
-        # e.g., VTEI bins=10 + 1 radar = 11 channels
-        self.channels = 11          # 10 VTEI + 1 radar
+        # reyolov8_distance.template.json: VTEI bins=5 + 1 radar = 6 channels
+        self.channels = 6           # 5 VTEI + 1 radar
         self.clip_length = 11
         self.clip_stride = 11
         
@@ -70,6 +70,7 @@ class Exp(ReYOLOv8Base):
         # Event Augmentation
         self.flip = 0.5
         self.invert = 0.0
+        self.event_channels = 5    # polarity augmentations (invert, suppress) on the 5 VTEI bins only, not the radar
         self.suppress = 0.0
         
         # Output

@@ -23,8 +23,8 @@ class FusionDetDataset(Dataset):
         self.train_input_size = cfg['TRAIN']['INPUT_SIZE']
         self.strides = np.array(strides)
         self.num_scale = len(self.strides)
-        self.train_output_size_h = np.int0(self.train_input_size[0] / self.strides)
-        self.train_output_size_w = np.int0(self.train_input_size[1] / self.strides)
+        self.train_output_size_h = np.intp(self.train_input_size[0] / self.strides)
+        self.train_output_size_w = np.intp(self.train_input_size[1] / self.strides)
 
         self.anchors = anchors
         self.anchor_per_scale = cfg['YOLO']['ANCHOR_PER_SCALE']

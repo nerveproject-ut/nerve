@@ -24,7 +24,7 @@ class Exp(YOLOv8Base):
     def __init__(self):
         # Set these to your dataset (must contain a data.yaml describing the
         # train/val/test splits). The dataset must include radar fused with the
-        # event/PNG frames - see PEGMA dataset generation docs.
+        # event/PNG frames - see NERVE dataset generation docs.
         super().__init__(
             dataset_path="/path/to/your/dataset",
             data_yaml="/path/to/your/data.yaml"

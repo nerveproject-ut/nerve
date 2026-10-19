@@ -1,4 +1,4 @@
-from yoloX.yolox.models import YOLOX, YOLOPAFPN, YOLOXHead
+from yolox.models import YOLOX, YOLOPAFPN, YOLOXHead
 
 import math
 from loguru import logger
@@ -9,12 +9,12 @@ import torch.nn.functional as F
 import cv2
 import numpy as np
 
-from yoloX.yolox.utils import bboxes_iou, cxcywh2xyxy, meshgrid, xyxy2xywh
+from yolox.utils import bboxes_iou, cxcywh2xyxy, meshgrid, xyxy2xywh
 
 import random
 
-from yoloX.yolox.models.losses import IOUloss
-from yoloX.yolox.models.network_blocks import BaseConv, DWConv
+from yolox.models.losses import IOUloss
+from yolox.models.network_blocks import BaseConv, DWConv
 
 
 def mask_image(img:torch.Tensor, xmin:torch.Tensor, xmax:torch.Tensor, ymin:torch.Tensor, ymax:torch.Tensor):
@@ -171,8 +171,10 @@ class YOLOX_custom_distance_head(YOLOXHead):
 
         Conv = DWConv if depthwise else BaseConv
 
-        #diff
-        self.dist_convs.append(
+        #diff: one distance branch per FPN level, like cls_convs and reg_convs (forward zips
+        # them together, so a single branch would drop the stride-16 and stride-32 levels)
+        for _ in range(len(in_channels)):
+            self.dist_convs.append(
                 nn.Sequential(
                     *[
                         Conv(

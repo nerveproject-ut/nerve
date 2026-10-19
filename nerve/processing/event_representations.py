@@ -1,6 +1,6 @@
 """
 Event representation functions for converting raw event data to tensor representations.
-Adapted from ReYOLOv8's formats_utils.py for PEGMA pipeline compatibility.
+Adapted from ReYOLOv8's formats_utils.py for NERVE pipeline compatibility.
 
 Supported representations:
 - vtei: Volume of Ternary Event Images
@@ -9,7 +9,7 @@ Supported representations:
 - mdes: Mixed Density Event Stacks
 - ev_temporal_volume: Event temporal volume
 
-Author: Adapted for PEGMA pipeline
+Author: Adapted for NERVE pipeline
 
 GPU ACCELERATION (Option B):
 - Auto-detects CUDA availability and uses GPU when available
@@ -228,9 +228,15 @@ def vtei(x, y, t, p, bins, height, width, device="cpu"):
     
     indices = x.long() + width * y.long() + height * width * t_idx.long()
     values = torch.asarray(p, dtype=dtype, device=device)
-    
-    representation.put_(indices, values, accumulate=False)
-    
+
+    # Keep the last event of each (bin, pixel). put_(..., accumulate=False) with repeated
+    # indices is undefined (varies between runs and devices), so select it explicitly.
+    order = torch.arange(len(indices), device=indices.device)
+    last = torch.full((bins * height * width,), -1, dtype=torch.long, device=indices.device)
+    last.scatter_reduce_(0, indices, order, reduce='amax')
+    hit = last >= 0
+    representation.view(-1)[hit] = values[last[hit]]
+
     return torch.reshape(representation, (-1, height, width))
 
 
@@ -297,16 +303,14 @@ def process_events(events, method, bins, height, width, device=None, force_cpu=F
     Returns:
         Event representation as numpy array
     """
-    if events.size == 0:
-        # Return empty representation
-        if method in ['vtei', 'mdes', 'ev_temporal_volume']:
-            return np.zeros((bins, height, width), dtype=np.int8)
-        else:  # shist, voxel_grid
-            return np.zeros((2 * bins, height, width), dtype=np.float32)
-    
-    # Auto-detect best device if not specified
-    if device is None or device == "cpu":
-        device = get_best_device(force_cpu=force_cpu)
+    # Frames without events go through the representation functions too, which return their
+    # empty representation with the same dtype (and background value) as any other frame.
+
+    # force_cpu overrides device; None auto-detects the best device
+    if force_cpu:
+        device = torch.device("cpu")
+    elif device is None:
+        device = get_best_device()
     elif isinstance(device, str):
         device = torch.device(device)
     

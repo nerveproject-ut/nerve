@@ -1,3 +1,6 @@
+import shutil
+
+import cv2
 import ffmpeg
 import numpy as np
     
@@ -12,8 +15,19 @@ class VideoWriter_x264:
         self.input_args['pix_fmt'] = in_pix_fmt
         self.output_args['pix_fmt'] = out_pix_fmt
         self.output_args['vcodec'] = 'libx264'
+        self.fps = fps
+        self.cv_writer = None
     
     def write(self, frame:np.ndarray):
+        if self.process is None and self.cv_writer is None and shutil.which('ffmpeg') is None:
+            # ffmpeg-python needs an ffmpeg executable; without one, write with OpenCV
+            print(f"ffmpeg not found: writing {self.fn} with OpenCV (mp4v) instead of libx264")
+            h, w = frame.shape[:2]
+            self.cv_writer = cv2.VideoWriter(self.fn, cv2.VideoWriter_fourcc(*'mp4v'), self.fps, (w, h),
+                                             isColor=frame.ndim == 3)
+        if self.cv_writer is not None:
+            self.cv_writer.write(np.ascontiguousarray(frame.astype(np.uint8)))
+            return
         if self.process is None:
             h,w = frame.shape[:2]
             self.process = (
@@ -30,6 +44,9 @@ class VideoWriter_x264:
         )
 
     def release(self):
+        if self.cv_writer is not None:
+            self.cv_writer.release()
+            return
         if self.process is None:
             return
         self.process.stdin.close()

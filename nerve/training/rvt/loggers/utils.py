@@ -2,12 +2,20 @@ from pathlib import Path
 from typing import Union
 import os
 import logging
+import secrets
+import string
 
 import wandb
 from omegaconf import DictConfig, OmegaConf
 
 from loggers.wandb_logger import WandbLogger
 from loggers.local_logger import LocalLogger
+
+
+def generate_run_id(length: int = 8) -> str:
+    """Random run id in the format of wandb ids (wandb.util.generate_id is gone in recent wandb)."""
+    alphabet = string.ascii_lowercase + string.digits
+    return ''.join(secrets.choice(alphabet) for _ in range(length))
 
 
 def is_wandb_available() -> bool:
@@ -51,7 +59,7 @@ def get_wandb_logger(full_config: DictConfig) -> WandbLogger:
     wandb_runpath = wandb_config.wandb_runpath
 
     if wandb_runpath is None:
-        wandb_id = wandb.util.generate_id()
+        wandb_id = generate_run_id()
         print(f'new run: generating id {wandb_id}')
     else:
         wandb_id = Path(wandb_runpath).name
@@ -77,11 +85,10 @@ def get_local_logger(full_config: DictConfig) -> LocalLogger:
     dataset_config = full_config.dataset
     
     # Generate a unique run name
-    import wandb
-    run_id = wandb.util.generate_id()
+    run_id = generate_run_id()
     
     # Use group name and project name to create save directory
-    project_name = wandb_config.project_name or "PEGMA-RVT"
+    project_name = wandb_config.project_name or "NERVE-RVT"
     group_name = wandb_config.group_name or "default"
     dataset_name = dataset_config.name if hasattr(dataset_config, 'name') else "unknown"
     

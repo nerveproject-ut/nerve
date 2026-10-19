@@ -1,7 +1,7 @@
 """
 Standardized CSV Logger.
 
-Provides consistent CSV logging format across all models in the PEGMA pipeline.
+Provides consistent CSV logging format across all models in the NERVE pipeline.
 """
 
 import csv

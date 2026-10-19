@@ -158,8 +158,10 @@ class YOLOv8_DVS_Radar_Dataset(YOLODataset):
             if self.coco is not None:
                 img_ids = self.coco.getImgIds()
                 
-                # Filter based on distance if needed
-                if self.include_distance:
+                # Drop training images with an unknown/out-of-range distance (their
+                # distance targets would be wrong); val/test keep every image so that
+                # detection metrics are comparable with models trained without distance.
+                if self.include_distance and self.augment:
                     img_ids = self._filter_by_distance(img_ids)
                 
                 # Get image paths

@@ -1,13 +1,14 @@
 [
   {
-    "_comment": "Template for ReYOLOv8 training with HDF5 sequences",
+    "_comment": "Template for ReYOLOv8 detection with HDF5 sequences (DVS only). VTEI with 5 bins over 50 ms is the input of the pretrained PEDRo/Gen1 ReYOLOv8 checkpoints (zero-shot evaluation with nerve/training/reyolov8/eval_pretrained.py --channels 5)",
     "_target": "ReYOLOv8 (event-based video detection)",
     "_key_flags": {
       "use_raw_events": "true - Store raw events for representation at training time",
       "store_as_hdf5": "true - Store as HDF5 sequences",
       "clip_mode": "sequence - Store entire session as one sequence",
       "event_representation": "vtei, voxel_grid, shist, mdes, or ev_temporal_volume",
-      "filter_classes": "List of class names to filter (e.g. ['person']). Original COCO IDs preserved."
+      "filter_classes": "List of class names to filter (e.g. ['person']). Original COCO IDs preserved.",
+      "output_shape": "[W, H] grid of the radar projection only; event frames keep the sensor resolution (DAVIS 346x260)"
     },
 
     "filter_classes": ["person"],
@@ -15,12 +16,12 @@
     "data": "davis",
     "mapping": "$NERVE_MAPPINGS/rgb_to_davis.json",
     
-    "frame_period_ms": 16.67,
+    "frame_period_ms": 50.0,
     "output_shape": [384, 288],
     
     "use_raw_events": true,
     "event_representation": "vtei",
-    "bins": 10,
+    "bins": 5,
     
     "store_as_hdf5": true,
     "clip_mode": "sequence",

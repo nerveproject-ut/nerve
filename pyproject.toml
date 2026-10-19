@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nerve-dataset"
-version = "0.1.0"
+version = "1.0.0"
 description = "NERVE: Neuromorphic Vision and Radar Ensemble — toolkit for multi-modal sensor fusion dataset access, processing, and model training"
 readme = "README.md"
-license = {text = "CC-BY-NC-SA-3.0-IGO"}
+license = {text = "CC-BY-NC-SA-4.0"}
 requires-python = ">=3.9"
 authors = [
     {name = "Omar Mansour"},
@@ -15,8 +15,8 @@ authors = [
     {name = "Ethan Milon"},
     {name = "Yingfu Xu"},
     {name = "Manolis Sifalakis"},
-    {name = "Amirreza Yousefzadeh"},
     {name = "Guangzhi Tang"},
+    {name = "Amirreza Yousefzadeh"},
 ]
 keywords = [
     "neuromorphic", "event-camera", "DVS", "radar", "sensor-fusion",
@@ -49,12 +49,13 @@ extraction = [
     "kornia>=0.7",
     "pycocotools>=2.0",
     "ffmpeg-python>=0.2",
-    "ultralytics>=8.0",
+    "ultralytics==8.4.33",                    # nerve's YOLOv8 distance loss returns tensor loss items; later 8.4.x expect a dict
+    "tzdata; platform_system == 'Windows'",  # zoneinfo data for the .rad radar converter
 ]
 training = [
     "torch>=2.0",
     "torchvision>=0.15",
-    "ultralytics>=8.0",
+    "ultralytics==8.4.33",                    # nerve's YOLOv8 distance loss returns tensor loss items; later 8.4.x expect a dict
     "pytorch-lightning>=1.8",
     "hydra-core>=1.3",
     "omegaconf>=2.3",
@@ -67,6 +68,9 @@ training = [
     "pandas>=2.0",
     "plotly>=5.13",
     "bbox-visualizer>=0.1",
+    "loguru",                                   # vendored YOLOX
+    "tabulate",                                 # vendored YOLOX and RVT
+    "StrEnum; python_version < '3.11'",       # RVT (enum.StrEnum is 3.11+)
 ]
 processing = [
     "torch>=2.0",
@@ -77,13 +81,18 @@ walkthroughs = [
     "seaborn>=0.13",
     "pandas>=2.0",
 ]
-all = ["nerve-dataset[extraction,training,processing,walkthroughs]"]
+hyperopt = [
+    "nerve-dataset[training]",
+    "optuna>=3.0",                             # python -m nerve.training.hyperparameter_tuning
+]
+all = ["nerve-dataset[extraction,training,processing,walkthroughs,hyperopt]"]
 
 [project.scripts]
 nerve = "nerve.cli:main"
 
 [project.urls]
-Homepage = "https://data.4tu.nl/private_datasets/BaEVPhT4moLWOb77YHjr8lzQlaF2F1vG441wRd3i7ek"
+Homepage = "https://data.4tu.nl/private_datasets/P__tQrgzZrxjxOrW-m8z5aanY6Ty9r8440mntZGDj20"
+Paper = "https://doi.org/10.1109/IJCNN69854.2026.11729325"
 Repository = "https://github.com/nerveproject-ut/nerve"
 
 [tool.setuptools.packages.find]
@@ -93,3 +102,7 @@ include = ["nerve*"]
 "nerve.data" = ["*.json"]
 "nerve.data.mappings" = ["*.json"]
 "nerve.generation.templates" = ["*.json"]
+"nerve.extraction.segmentation" = ["LICENSE"]
+"nerve.training.rvt" = ["LICENSE"]
+"nerve.training.reyolov8" = ["LICENSE"]
+"nerve.extraction.segmentation.modules" = ["src/*.cpp", "src/*.cu", "src/*.h", "src/utils/*"]

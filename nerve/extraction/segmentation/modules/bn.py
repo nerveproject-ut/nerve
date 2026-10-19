@@ -8,6 +8,19 @@ except ImportError:
     from Queue import Queue
 
 from .functions import *
+from . import functions as _functions
+
+
+def _inplace_abn_pytorch(m, x):
+    """What the InPlaceABN extension computes, for when it is not built: batch norm scaled by |weight| + eps
+    (which keeps the in-place backward invertible), then the activation. Exact in inference."""
+    weight = m.weight.abs() + m.eps if m.affine else None
+    x = functional.batch_norm(x, m.running_mean, m.running_var, weight, m.bias, m.training, m.momentum, m.eps)
+    if m.activation == ACT_LEAKY_RELU:
+        return functional.leaky_relu(x, negative_slope=m.slope, inplace=True)
+    elif m.activation == ACT_ELU:
+        return functional.elu(x, inplace=True)
+    return x
 
 
 class ABN(nn.Module):
@@ -105,6 +118,8 @@ class InPlaceABN(ABN):
         super(InPlaceABN, self).__init__(num_features, eps, momentum, affine, activation, slope)
 
     def forward(self, x):
+        if _functions._backend is None:
+            return _inplace_abn_pytorch(self, x)
         x, _, _ = inplace_abn(x, self.weight, self.bias, self.running_mean, self.running_var,
                            self.training, self.momentum, self.eps, self.activation, self.slope)
         return x
@@ -116,6 +131,8 @@ class InPlaceABNSync(ABN):
     """
 
     def forward(self, x):
+        if _functions._backend is None:
+            return _inplace_abn_pytorch(self, x)
         x, _, _ =  inplace_abn_sync(x, self.weight, self.bias, self.running_mean, self.running_var,
                                    self.training, self.momentum, self.eps, self.activation, self.slope)
         return x

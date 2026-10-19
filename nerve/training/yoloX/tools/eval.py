@@ -114,7 +114,8 @@ def make_parser():
     return parser
 
 
-@logger.catch
+# reraise: log the traceback and still exit non-zero, so callers (nerve train) see the failure
+@logger.catch(reraise=True)
 def main(exp, args, num_gpu):
     if args.seed is not None:
         random.seed(args.seed)
@@ -166,7 +167,7 @@ def main(exp, args, num_gpu):
             ckpt_file = args.ckpt
         logger.info("loading checkpoint from {}".format(ckpt_file))
         loc = "cuda:{}".format(rank)
-        ckpt = torch.load(ckpt_file, map_location=loc)
+        ckpt = torch.load(ckpt_file, map_location=loc, weights_only=False)
         model.load_state_dict(ckpt["model"])
         logger.info("loaded checkpoint done.")
 

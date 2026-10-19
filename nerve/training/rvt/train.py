@@ -46,14 +46,13 @@ def main(config: DictConfig):
     # ---------------------
     dataset_train_sampling = config.dataset.train.sampling
     assert dataset_train_sampling in iter(DatasetSamplingMode)
-    disable_seed_everything = dataset_train_sampling in (DatasetSamplingMode.STREAM, DatasetSamplingMode.MIXED)
-    if disable_seed_everything:
-        print('Disabling PL seed everything because of unresolved issues with shuffling during training on streaming '
-              'datasets')
+    # Every sampling mode is seeded. The streaming datapipe shuffles its sequences inside every dataloader worker
+    # (torch.randperm), so the workers must not share a seed: with workers=True Lightning seeds each worker from the
+    # seed, its worker id and the global rank, so the workers shuffle differently and a run can be repeated.
     seed = config.reproduce.seed_everything
-    if seed is not None and not disable_seed_everything:
+    if seed is not None:
         assert isinstance(seed, int)
-        print(f'USING pl.seed_everything WITH {seed=}')
+        print(f'USING pl.seed_everything WITH {seed=} (sampling: {dataset_train_sampling})')
         pl.seed_everything(seed=seed, workers=True)
 
     # ---------------------
@@ -108,8 +107,19 @@ def main(config: DictConfig):
     # ---------------------
     module = fetch_model_module(config=config)
     if ckpt_path is not None and config.wandb.resume_only_weights:
-        print('Resuming only the weights instead of the full training state')
-        module = module.load_from_checkpoint(str(ckpt_path), **{'full_config': config})
+        # Load every tensor whose name and shape match, so that weights pretrained with
+        # another input representation or class count (e.g. rvt-t.ckpt) can be fine-tuned.
+        state = torch.load(str(ckpt_path), map_location='cpu', weights_only=False)
+        state = state.get('state_dict', state)
+        own = module.state_dict()
+        loadable = {k: v for k, v in state.items() if k in own and own[k].shape == v.shape}
+        module.load_state_dict(loadable, strict=False)
+        skipped = sorted(k for k in state if k not in loadable)
+        print(f'Loaded {len(loadable)}/{len(own)} weight tensors from {ckpt_path} '
+              f'({len(skipped)} skipped for a missing name or different shape, '
+              f'{len(own) - len(loadable)} left at initialisation)')
+        if skipped:
+            print('  skipped: ' + ', '.join(skipped[:10]) + (' ...' if len(skipped) > 10 else ''))
         ckpt_path = None
 
     # ---------------------

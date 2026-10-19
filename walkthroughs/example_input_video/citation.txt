@@ -1,1 +1,2 @@
-The example video was sourced from the follwing repository > https://github.com/intel-iot-devkit/sample-videos?tab=readme-ov-file
+people-detection.mp4 is downloaded by 03_label_extraction.ipynb from
+https://github.com/intel-iot-devkit/sample-videos (CC BY 4.0, Intel Corporation).

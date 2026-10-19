@@ -3,7 +3,7 @@
 Hyperparameter Tuning Framework for YOLOX and ReYOLOv8 using Optuna.
 
 This module provides an automated hyperparameter optimization system that integrates
-with the existing PEGMA training infrastructure. It uses Optuna for efficient 
+with the existing NERVE training infrastructure. It uses Optuna for efficient 
 Bayesian optimization with support for:
 - Automatic search space definition for YOLOX and ReYOLOv8 parameters
 - Early stopping (pruning) of poor trials
@@ -13,22 +13,24 @@ Bayesian optimization with support for:
 
 Usage:
     # YOLOX hyperparameter search
-    python hyperparameter_tuning.py -f experiments/templates/yolox_hyperopt_template.py --model-type yolox --n-trials 50
+    python -m nerve.training.hyperparameter_tuning -f nerve/training/experiments/templates/yolox_hyperopt_template.py --model-type yolox --n-trials 50
     
     # ReYOLOv8 hyperparameter search
-    python hyperparameter_tuning.py -f experiments/templates/reyolov8_hyperopt_template.py --model-type reyolov8 --n-trials 50
+    python -m nerve.training.hyperparameter_tuning -f nerve/training/experiments/templates/reyolov8_hyperopt_template.py --model-type reyolov8 --n-trials 50
     
     # Auto-detect model type from experiment file
-    python hyperparameter_tuning.py -f experiments/templates/my_reyolov8_sequence.py --n-trials 50
+    python -m nerve.training.hyperparameter_tuning -f nerve/training/experiments/templates/reyolov8_detection.py --n-trials 50
     
     # Resume an existing study
-    python hyperparameter_tuning.py -f experiments/templates/my_reyolov8_sequence.py --study-name my_study --resume
+    python -m nerve.training.hyperparameter_tuning -f nerve/training/experiments/templates/reyolov8_detection.py --study-name my_study --resume
     
     # Parallel execution with multi-GPU
-    python hyperparameter_tuning.py -f experiments/templates/yolox_hyperopt_template.py --gpus 0,1 --trials-per-gpu 2 --n-jobs 4
+    python -m nerve.training.hyperparameter_tuning -f nerve/training/experiments/templates/yolox_hyperopt_template.py --gpus 0,1 --trials-per-gpu 2 --n-jobs 4
 
-Author: Generated for PEGMA Hyperparameter Optimization
+Author: Generated for NERVE Hyperparameter Optimization
 """
+
+from __future__ import annotations
 
 import argparse
 import sys
@@ -151,9 +153,8 @@ try:
     from optuna.pruners import MedianPruner, HyperbandPruner
     from optuna.samplers import TPESampler
     OPTUNA_AVAILABLE = True
-except ImportError:
+except ImportError:  # needed only to run a search (pip install -e ".[hyperopt]")
     OPTUNA_AVAILABLE = False
-    print("Warning: Optuna not installed. Install with: pip install optuna optuna-dashboard")
 
 try:
     import wandb
@@ -446,13 +447,17 @@ class ReYOLOv8Objective:
                 if trial.should_prune():
                     raise optuna.TrialPruned()
             
-            return metric_value if metric_value is not None else 0.0
+            if metric_value is None:
+                trial.set_user_attr('failed', True)  # scores 0; listed after the search
+                return 0.0
+            return metric_value
             
         except optuna.TrialPruned:
             raise
         except Exception as e:
             print(f"Trial {trial.number} failed with error: {e}")
             # Return a bad value instead of failing
+            trial.set_user_attr('failed', True)
             return 0.0
         finally:
             # Always release GPU allocation when trial completes
@@ -707,7 +712,8 @@ class YOLOXObjective:
             trial_config['epochs'] = self.epochs_per_trial
             trial_config['exp_name'] = f"trial_{trial.number}"
             trial_config['name'] = f"trial_{trial.number}"
-            
+            trial_config['project'] = str(self.output_dir)  # YOLOX writes <output_dir>/trial_N
+
             # Assign GPU if allocated
             if allocated_gpu is not None:
                 trial_config['device'] = str(allocated_gpu)
@@ -738,7 +744,10 @@ class YOLOXObjective:
                 if trial.should_prune():
                     raise optuna.TrialPruned()
             
-            return metric_value if metric_value is not None else 0.0
+            if metric_value is None:
+                trial.set_user_attr('failed', True)  # scores 0; listed after the search
+                return 0.0
+            return metric_value
             
         except optuna.TrialPruned:
             raise
@@ -746,6 +755,7 @@ class YOLOXObjective:
             print(f"Trial {trial.number} failed with error: {e}")
             import traceback
             traceback.print_exc()
+            trial.set_user_attr('failed', True)
             return 0.0
         finally:
             # Always release GPU allocation when trial completes
@@ -754,7 +764,7 @@ class YOLOXObjective:
     
     def _run_training(self, trial: Trial, config: dict) -> Optional[float]:
         """
-        Run YOLOX training and extract the metric.
+        Run YOLOX training, with the same command as `nerve train`, and extract the metric.
         
         Args:
             trial: Optuna trial object
@@ -763,158 +773,26 @@ class YOLOXObjective:
         Returns:
             Final metric value or None if failed
         """
-        YOLOX_DIR = Path(__file__).parent / 'yoloX'
-        
-        # Get YOLOX exp file from config
-        yolox_exp_file = config.get('yolox_exp_file')
-        if not yolox_exp_file:
-            print("Error: YOLOX requires yolox_exp_file in config")
-            return None
-        
-        # Build command line arguments for YOLOX training
-        train_args = [
-            sys.executable,
-            str(YOLOX_DIR / 'tools' / 'train.py'),
-            '-f', str(yolox_exp_file),
-            '-b', str(config.get('batch_size', config.get('batch', 16))),
-            '-expn', config.get('exp_name', f'trial_{trial.number}'),
-        ]
-        
-        # Device handled via CUDA_VISIBLE_DEVICES, pass -d 0
-        if config.get('device') is not None:
-            train_args.extend(['-d', '0'])
-        
-        # Build opts for YOLOX (key value pairs)
-        opts = []
-        
-        # Training parameters
-        if config.get('epochs'):
-            opts.extend(['max_epoch', str(config['epochs'])])
-        if config.get('eval_interval'):
-            opts.extend(['eval_interval', str(config['eval_interval'])])
-        if config.get('input_size'):
-            input_size = config['input_size']
-            if isinstance(input_size, (list, tuple)):
-                opts.extend(['input_size', str(tuple(input_size))])
-            else:
-                opts.extend(['input_size', f"({input_size},{input_size})"])
-        
-        # Dataset configuration
-        if config.get('dataset_path'):
-            opts.extend(['data_dir', str(config['dataset_path'])])
-        if config.get('train_ann'):
-            opts.extend(['train_ann', str(config['train_ann'])])
-        if config.get('val_ann'):
-            opts.extend(['val_ann', str(config['val_ann'])])
-        if config.get('source'):
-            opts.extend(['source', str(config['source'])])
-        
-        # Learning rate parameters
-        if 'basic_lr_per_img' in config:
-            opts.extend(['basic_lr_per_img', str(config['basic_lr_per_img'])])
-        if 'min_lr_ratio' in config:
-            opts.extend(['min_lr_ratio', str(config['min_lr_ratio'])])
-        if 'warmup_epochs' in config:
-            opts.extend(['warmup_epochs', str(config['warmup_epochs'])])
-        if 'warmup_lr' in config:
-            opts.extend(['warmup_lr', str(config['warmup_lr'])])
-        
-        # Optimizer parameters
-        if 'momentum' in config:
-            opts.extend(['momentum', str(config['momentum'])])
-        if 'weight_decay' in config:
-            opts.extend(['weight_decay', str(config['weight_decay'])])
-        
-        # Augmentation parameters
-        if 'flip_prob' in config:
-            opts.extend(['flip_prob', str(config['flip_prob'])])
-        if 'hsv_prob' in config:
-            opts.extend(['hsv_prob', str(config['hsv_prob'])])
-        if 'mosaic_prob' in config:
-            opts.extend(['mosaic_prob', str(config['mosaic_prob'])])
-        if 'mixup_prob' in config:
-            opts.extend(['mixup_prob', str(config['mixup_prob'])])
-        if 'use_mosaic' in config:
-            opts.extend(['use_mosaic', str(config['use_mosaic'])])
-        if 'enable_mixup' in config:
-            opts.extend(['enable_mixup', str(config['enable_mixup'])])
-        if 'degrees' in config:
-            opts.extend(['degrees', str(config['degrees'])])
-        if 'translate' in config:
-            opts.extend(['translate', str(config['translate'])])
-        if 'shear' in config:
-            opts.extend(['shear', str(config['shear'])])
-        if 'no_aug_epochs' in config:
-            opts.extend(['no_aug_epochs', str(config['no_aug_epochs'])])
-        
-        # Evaluation parameters
-        if 'test_conf' in config:
-            opts.extend(['test_conf', str(config['test_conf'])])
-        if 'nmsthre' in config:
-            opts.extend(['nmsthre', str(config['nmsthre'])])
-        if config.get('test_size'):
-            test_size = config['test_size']
-            if isinstance(test_size, (list, tuple)):
-                opts.extend(['test_size', str(tuple(test_size))])
-            else:
-                opts.extend(['test_size', f"({test_size},{test_size})"])
-        
-        # Model parameters
-        if 'depth' in config:
-            opts.extend(['depth', str(config['depth'])])
-        if 'width' in config:
-            opts.extend(['width', str(config['width'])])
-        if 'num_classes' in config:
-            opts.extend(['num_classes', str(config['num_classes'])])
-        
-        # Distance estimation (if enabled)
-        if config.get('process_distance', False):
-            opts.extend(['include_distance', 'True'])
-            opts.extend(['distance_from_head', str(config.get('distance_from_head', True))])
-            if 'distance_loss_multiplier' in config:
-                opts.extend(['distance_loss_multiplier', str(config['distance_loss_multiplier'])])
-            if 'min_distance' in config:
-                opts.extend(['min_distance', str(config['min_distance'])])
-            if 'max_distance' in config:
-                opts.extend(['max_distance', str(config['max_distance'])])
-            if 'nbins' in config:
-                opts.extend(['nbins', str(config['nbins'])])
-        
-        # Append opts to train_args
-        if opts:
-            train_args.extend(opts)
-        
-        # Print command summary
-        print(f"\nExecuting YOLOX training with {len(opts)//2} config overrides:")
-        for i in range(0, min(len(opts), 20), 2):  # Show first 10 overrides
-            print(f"  {opts[i]} = {opts[i+1]}")
-        if len(opts) > 20:
-            print(f"  ... and {(len(opts)-20)//2} more")
-        
-        # Setup environment with GPU isolation
-        env = os.environ.copy()
-        pythonpath = env.get('PYTHONPATH', '')
-        env['PYTHONPATH'] = f"{YOLOX_DIR}:{pythonpath}"
-        
+        from nerve.training.train import yolox_command
+
+        # tuned values that nerve train does not pass to YOLOX from an experiment config
+        extra = []
+        for key in ('min_lr_ratio', 'warmup_lr', 'momentum', 'weight_decay', 'degrees', 'translate', 'shear'):
+            if key in config:
+                extra += [key, config[key]]
+        # the trial's GPU is the only one it sees (YOLOX trains on all visible GPUs)
+        train_args, cwd, env, run_dir = yolox_command(dict(config, device=None), extra)
         if config.get('device') is not None:
             env['CUDA_VISIBLE_DEVICES'] = str(config['device'])
-        
-        # Run training
-        result = subprocess.run(
-            train_args,
-            cwd=str(YOLOX_DIR),
-            env=env,
-            capture_output=False,
-        )
-        
+
+        result = subprocess.run(train_args, cwd=str(cwd), env=env, capture_output=False)
         if result.returncode != 0:
             print(f"YOLOX training failed with return code {result.returncode}")
             return None
-        
-        # Extract final metric from training logs
-        return self._extract_metric(config, yolox_exp_file)
+
+        return self._extract_metric(config, run_dir)
     
-    def _extract_metric(self, config: dict, yolox_exp_file: str) -> Optional[float]:
+    def _extract_metric(self, config: dict, run_dir) -> Optional[float]:
         """
         Extract the optimization metric from YOLOX training results.
         
@@ -922,20 +800,13 @@ class YOLOXObjective:
         
         Args:
             config: Trial configuration
-            yolox_exp_file: Path to YOLOX exp file
+            run_dir: Directory YOLOX wrote the trial to
         
         Returns:
             Final metric value or None
         """
         try:
-            # Import the exp module to get output directory
-            spec = importlib.util.spec_from_file_location("exp_module", yolox_exp_file)
-            exp_module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(exp_module)
-            exp = exp_module.Exp()
-            
-            exp_name = config.get('exp_name', config.get('name', 'trial'))
-            output_dir = Path(exp.output_dir) / exp_name
+            output_dir = Path(run_dir)
             
             train_log = output_dir / 'train_log.txt'
             
@@ -1128,7 +999,7 @@ def run_optimization(
         Completed Optuna study
     """
     if not OPTUNA_AVAILABLE:
-        raise ImportError("Optuna is required. Install with: pip install optuna")
+        raise ImportError('Hyperparameter tuning needs Optuna: pip install -e ".[hyperopt]"')
     
     # Import experiment configuration
     exp_file = Path(exp_file)
@@ -1240,6 +1111,10 @@ def run_optimization(
     
     # Print results
     print_optimization_results(study, output_dir)
+    failed = [t.number for t in study.trials if t.user_attrs.get('failed')]
+    if failed:
+        print(f"\nWarning: {len(failed)} of {len(study.trials)} trials failed and scored 0 (trials {failed}); "
+              "their errors are in the output above")
     
     return study
 
@@ -1373,25 +1248,25 @@ def parse_args():
         epilog="""
 Examples:
     # YOLOX hyperparameter search
-    python hyperparameter_tuning.py -f experiments/templates/yolox_hyperopt_template.py --model-type yolox --n-trials 50
+    python -m nerve.training.hyperparameter_tuning -f nerve/training/experiments/templates/yolox_hyperopt_template.py --model-type yolox --n-trials 50
     
     # ReYOLOv8 hyperparameter search
-    python hyperparameter_tuning.py -f experiments/templates/reyolov8_hyperopt_template.py --n-trials 50
+    python -m nerve.training.hyperparameter_tuning -f nerve/training/experiments/templates/reyolov8_hyperopt_template.py --n-trials 50
     
     # Quick exploration with fewer epochs
-    python hyperparameter_tuning.py -f experiments/templates/my_yolox_detection.py --model-type yolox --epochs-per-trial 10
+    python -m nerve.training.hyperparameter_tuning -f nerve/training/experiments/templates/yolox_detection.py --model-type yolox --epochs-per-trial 10
     
     # Multi-GPU parallel search
-    python hyperparameter_tuning.py -f experiments/templates/yolox_hyperopt_template.py --gpus 0,1,2,3 --trials-per-gpu 2 --n-jobs 8
+    python -m nerve.training.hyperparameter_tuning -f nerve/training/experiments/templates/yolox_hyperopt_template.py --gpus 0,1,2,3 --trials-per-gpu 2 --n-jobs 8
     
     # Comprehensive search
-    python hyperparameter_tuning.py -f experiments/templates/my_reyolov8_sequence.py --search-type comprehensive
+    python -m nerve.training.hyperparameter_tuning -f nerve/training/experiments/templates/reyolov8_detection.py --search-type comprehensive
     
     # Resume existing study
-    python hyperparameter_tuning.py -f experiments/templates/my_reyolov8_sequence.py --study-name my_study --resume
+    python -m nerve.training.hyperparameter_tuning -f nerve/training/experiments/templates/reyolov8_detection.py --study-name my_study --resume
     
     # Focus on learning rate optimization
-    python hyperparameter_tuning.py -f experiments/templates/my_yolox_detection.py --model-type yolox --search-type learning_rate
+    python -m nerve.training.hyperparameter_tuning -f nerve/training/experiments/templates/yolox_detection.py --model-type yolox --search-type learning_rate
         """
     )
     
@@ -1519,8 +1394,7 @@ def main():
     args = parse_args()
     
     if not OPTUNA_AVAILABLE:
-        print("Error: Optuna is required for hyperparameter tuning.")
-        print("Install with: pip install optuna optuna-dashboard plotly")
+        print('Error: hyperparameter tuning needs Optuna: pip install -e ".[hyperopt]"')
         sys.exit(1)
     
     # Parse GPU IDs
@@ -1548,6 +1422,10 @@ def main():
         model_type=args.model_type,
     )
     
+    if study.trials and all(t.user_attrs.get('failed') for t in study.trials):
+        print("Error: every trial failed; see the output above")
+        sys.exit(1)
+
     # Generate optimized config if requested
     if args.generate_config:
         generate_best_config(study, args.exp_file, args.generate_config)

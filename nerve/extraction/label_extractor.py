@@ -154,18 +154,13 @@ def main():
             "frame_height": height,
             "frame_width": width,
             "year": 2023,
-            "contributor": "COCO Consortium",
+            "contributor": "NERVE",
             "date_created": "2023/10/01"},
         "licenses": [
             {
-                "url": "http://creativecommons.org/licenses/by-nc-sa/2.0/",
+                "url": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
                 "id": 1,
-                "name": "Attribution-NonCommercial-ShareAlike License"
-            },
-            {
-                "url": "http://creativecommons.org/licenses/by-nc/2.0/",
-                "id": 2,
-                "name": "Attribution-NonCommercial License"
+                "name": "Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0)"
             }],
         "images": [],
         "annotations": [],
@@ -336,7 +331,8 @@ def main():
                     target_indexes = mask
                     
                     #print("pre: ", target_indexes.sum())
-                    inner_indexes = erosion(target_indexes.unsqueeze(0).unsqueeze(0), torch.ones(25, 25).to(device))[0,0]
+                    # as float: the erosion pads with a large border value, which does not fit in an integer mask
+                    inner_indexes = erosion(target_indexes.float().unsqueeze(0).unsqueeze(0), torch.ones(25, 25).to(device))[0,0]
                     #print("post: ", target_indexes.sum())
                     inner_indexes = inner_indexes.bool()
                     confs_int = conf_frame[inner_indexes]

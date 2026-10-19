@@ -575,7 +575,8 @@ class BaseTrainer:
             self.epochs += ckpt['epoch']  # finetune additional epochs
         self.best_fitness = best_fitness
         self.start_epoch = start_epoch
-        if start_epoch > (self.epochs - self.args.close_mosaic):
+        close_mosaic = getattr(self.args, 'close_mosaic', 0)  # not in the ReYOLOv8 default.yaml
+        if close_mosaic and start_epoch > (self.epochs - close_mosaic):
             self.console.info('Closing dataloader mosaic')
             if hasattr(self.train_loader.dataset, 'mosaic'):
                 self.train_loader.dataset.mosaic = False

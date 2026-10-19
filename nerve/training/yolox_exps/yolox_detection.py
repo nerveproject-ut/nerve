@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # coding:utf-8
 """
-YOLOX-Tiny experiment for PEGMA datasets.
+YOLOX-Tiny experiment for NERVE datasets.
 Based on the original custom_tiny_exp.py implementation.
 
 Model size: YOLOX-Tiny (depth=0.33, width=0.375, ~5.06M params)
@@ -13,10 +13,10 @@ Supports:
 
 Usage:
     # Standard detection (from yoloX directory)
-    python tools/train.py -f exps/pegma/yolox_nano_pegma.py -d 0 -b 16
+    python tools/train.py -f ../yolox_exps/yolox_detection.py -d 0 -b 16
     
-    # Or via unified trainer (from deep directory)
-    python train.py -f experiments/templates/my_yolox_detection.py
+    # Or via the NERVE trainer (from the repository root)
+    nerve train --config nerve/training/experiments/templates/yolox_detection.py
 """
 
 import os
@@ -31,12 +31,12 @@ from yolox.exp import Exp as BaseExp
 from yolox.data import TrainTransform, ValTransform, DataLoader
 from yolox.evaluators import COCOEvaluator
 
-from nerve.training.yolox_exps.pegma_dataset import PEGMADataset
+from nerve.training.yolox_exps.nerve_dataset import NERVEDataset
 
 
 class Exp(BaseExp):
     """
-    YOLOX experiment for PEGMA datasets.
+    YOLOX experiment for NERVE datasets.
     Parameters matched to original custom_tiny_exp.py implementation.
     """
     
@@ -44,7 +44,7 @@ class Exp(BaseExp):
         super(Exp, self).__init__()
         
         # DATASET CONFIGURATION
-        # Path to PEGMA dataset root
+        # Path to NERVE dataset root
         self.data_dir = "/scratch-shared/tmp.8EGdXT6jjc/yolox_yolov8_distance_shist"
         
         # Source name (folder containing images: davis, prophesee, etc.)
@@ -93,7 +93,7 @@ class Exp(BaseExp):
         # EVALUATION CONFIG
         # For visualization: use higher threshold to reduce false positives
         # For AP calculation: COCO evaluation uses all predictions sorted by confidence
-        self.test_conf = 0.25  # Increased from 0.01 - reduces visual false positives
+        self.test_conf = 0.01  # detections below it are dropped before AP is computed
         self.nmsthre = 0.65
         
         # RADAR/DISTANCE SETTINGS
@@ -143,8 +143,8 @@ class Exp(BaseExp):
         return self.model
     
     def get_dataset(self, cache: bool = False, cache_type: str = "ram"):
-        """Get PEGMA training dataset."""
-        return PEGMADataset(
+        """Get NERVE training dataset."""
+        return NERVEDataset(
             data_dir=self.data_dir,
             json_file=self.train_ann,
             name=self.source,
@@ -164,11 +164,11 @@ class Exp(BaseExp):
         )
     
     def get_eval_dataset(self, **kwargs):
-        """Get PEGMA validation dataset."""
+        """Get NERVE validation dataset."""
         testdev = kwargs.get("testdev", False)
         legacy = kwargs.get("legacy", False)
         
-        return PEGMADataset(
+        return NERVEDataset(
             data_dir=self.data_dir,
             json_file=self.test_ann if testdev else self.val_ann,
             name=self.source,

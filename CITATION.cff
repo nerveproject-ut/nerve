@@ -1,6 +1,6 @@
 cff-version: 1.2.0
 title: "NERVE: Neuromorphic Vision and Radar Ensemble"
-message: "If you use this dataset or software, please cite it using the metadata from this file."
+message: "If you use this dataset or software, please cite the paper given under preferred-citation."
 type: dataset
 authors:
   - given-names: Omar
@@ -8,24 +8,24 @@ authors:
     affiliation: University of Twente
   - given-names: Pietro
     family-names: Martinello
-    affiliation: IMEC
+    affiliation: University of Modena and Reggio Emilia
   - given-names: Ethan
     family-names: Milon
-    affiliation: University of Twente
+    affiliation: University of Strasbourg
   - given-names: Yingfu
     family-names: Xu
-    affiliation: Maastricht University
+    affiliation: IMEC
   - given-names: Manolis
     family-names: Sifalakis
-    affiliation: IMEC
-  - given-names: Amirreza
-    family-names: Yousefzadeh
-    affiliation: Maastricht University
+    affiliation: Innatera
   - given-names: Guangzhi
     family-names: Tang
+    affiliation: Maastricht University
+  - given-names: Amirreza
+    family-names: Yousefzadeh
     affiliation: University of Twente
 repository-code: "https://github.com/nerveproject-ut/nerve"
-url: "https://data.4tu.nl/private_datasets/BaEVPhT4moLWOb77YHjr8lzQlaF2F1vG441wRd3i7ek"
+url: "https://data.4tu.nl/private_datasets/P__tQrgzZrxjxOrW-m8z5aanY6Ty9r8440mntZGDj20"
 keywords:
   - neuromorphic
   - event camera
@@ -37,5 +37,36 @@ keywords:
   - distance estimation
   - COCO annotations
   - FMCW radar
-license: CC-BY-NC-SA-3.0-IGO
-date-released: "2026-01-01"
+license: CC-BY-NC-SA-4.0
+version: "1.0.0"
+date-released: "2026-10-19"
+preferred-citation:
+  type: conference-paper
+  title: "NERVE: A Neuromorphic Vision and Radar Ensemble for Multi-Sensor Fusion Research"
+  authors:
+    - given-names: Omar
+      family-names: Mansour
+    - given-names: Pietro
+      family-names: Martinello
+    - given-names: Ethan
+      family-names: Milon
+    - given-names: Yingfu
+      family-names: Xu
+    - given-names: Manolis
+      family-names: Sifalakis
+    - given-names: Guangzhi
+      family-names: Tang
+    - given-names: Amirreza
+      family-names: Yousefzadeh
+  collection-title: "2026 International Joint Conference on Neural Networks (IJCNN)"
+  conference:
+    name: "International Joint Conference on Neural Networks (IJCNN)"
+    city: Maastricht
+    country: NL
+  publisher:
+    name: IEEE
+  year: 2026
+  start: 1
+  end: 7
+  doi: "10.1109/IJCNN69854.2026.11729325"
+  url: "https://ieeexplore.ieee.org/document/11729325"

@@ -1,3 +1,4 @@
+import inspect
 import os
 
 os.environ['CUDA_DEVICE_ORDER'] = 'PCI_BUS_ID'
@@ -58,7 +59,12 @@ def main(config: DictConfig):
     # ---------------------
 
     module = fetch_model_module(config=config)
-    module = module.load_from_checkpoint(str(ckpt_path), **{'full_config': config})
+    load_kwargs = {'full_config': config}
+    if 'weights_only' in inspect.signature(type(module).load_from_checkpoint).parameters:
+        # Lightning >= 2.4: checkpoints hold pickled hyper-parameters, which torch >= 2.6 refuses
+        # to load by default (e.g. the RVT authors' rvt-t.ckpt)
+        load_kwargs['weights_only'] = False
+    module = type(module).load_from_checkpoint(str(ckpt_path), **load_kwargs)
 
     # ---------------------
     # Callbacks and Misc
@@ -78,11 +84,13 @@ def main(config: DictConfig):
         log_every_n_steps=100,
         precision=config.training.precision,
     )
+    # The module already holds the checkpoint's weights (load_from_checkpoint above); passing
+    # ckpt_path again would load the file a second time.
     with torch.inference_mode():
         if config.use_test_set:
-            trainer.test(model=module, datamodule=data_module, ckpt_path=str(ckpt_path))
+            trainer.test(model=module, datamodule=data_module)
         else:
-            trainer.validate(model=module, datamodule=data_module, ckpt_path=str(ckpt_path))
+            trainer.validate(model=module, datamodule=data_module)
 
 
 if __name__ == '__main__':

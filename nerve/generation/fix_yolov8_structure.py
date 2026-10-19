@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Fix PEGMA dataset structure for YOLOv8 training.
+Fix NERVE dataset structure for YOLOv8 training.
 
 YOLOv8 expects:
 - images/ directory with actual images (NOT a symlink)
@@ -24,7 +24,7 @@ from pathlib import Path
 
 
 def fix_dataset_structure(dataset_path, source='davis', verbose=True):
-    """Fix a PEGMA dataset structure for YOLOv8 training.
+    """Fix a NERVE dataset structure for YOLOv8 training.
     
     If source is 'all', automatically detect and fix all sources (davis, ti_radar, etc.)
     """
@@ -68,7 +68,7 @@ def fix_dataset_structure(dataset_path, source='davis', verbose=True):
     
     if verbose:
         print("=" * 60)
-        print("Fixing PEGMA dataset structure for YOLOv8")
+        print("Fixing NERVE dataset structure for YOLOv8")
         print("=" * 60)
         print(f"Dataset: {dataset_path}")
         print(f"Source: {source}")
@@ -188,8 +188,8 @@ def fix_dataset_structure(dataset_path, source='davis', verbose=True):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Fix PEGMA dataset structure for YOLOv8')
-    parser.add_argument('dataset', type=str, help='Path to PEGMA dataset')
+    parser = argparse.ArgumentParser(description='Fix NERVE dataset structure for YOLOv8')
+    parser.add_argument('dataset', type=str, help='Path to NERVE dataset')
     parser.add_argument('--source', '-s', type=str, default='all',
                        help='Source name (davis, ti_radar, etc.) or "all" to auto-detect and fix all sources')
     parser.add_argument('--dry-run', '-n', action='store_true',

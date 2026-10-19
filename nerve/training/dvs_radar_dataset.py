@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 
 from pycocotools.coco import COCO
-from yoloX.yolox.data.datasets.coco import COCODataset, remove_useless_info
+from yolox.data.datasets.coco import COCODataset, remove_useless_info
 
 class DVS_Radar_Dataset(COCODataset):
     def __init__(self, data_dir:str, json_file:str, name:str, img_size:tuple, preproc=None, cache=False, cache_type="ram", 

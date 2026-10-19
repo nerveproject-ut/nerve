@@ -60,9 +60,19 @@ def inspect_weights(weights_path):
             LOGGER.info(f"Classes: {checkpoint.names}")
 
 
+def checkpoint_class_names(weights_path):
+    """Class names stored in a checkpoint ({index: name}), or None."""
+    ckpt = torch.load(weights_path, map_location='cpu', weights_only=False)
+    model = ckpt.get('ema') or ckpt.get('model') if isinstance(ckpt, dict) else ckpt
+    names = getattr(model, 'names', None)
+    if isinstance(names, (list, tuple)):
+        names = dict(enumerate(names))
+    return names
+
+
 def run_zero_shot_eval(args):
     """Run zero-shot evaluation using pretrained weights."""
-    from val import EventVideoDetectionValidator, parse_opt
+    from val import EventVideoDetectionValidator
     from ultralytics.nn.autobackend import AutoBackendMemory
     from ultralytics.yolo.utils.torch_utils import select_device
     from ultralytics.yolo.cfg import get_cfg
@@ -84,31 +94,34 @@ def run_zero_shot_eval(args):
         "channels": args.channels,
     }
     
-    # Create validator with args
-    class Args:
-        pass
-    
-    val_args = Args()
-    val_args.data = args.data
-    val_args.imgsz = args.imgsz
-    val_args.batch = args.batch
-    val_args.device = args.device
-    val_args.workers = args.workers
-    val_args.conf = args.conf
-    val_args.iou = args.iou
-    val_args.max_det = args.max_det
-    val_args.half = args.half
-    val_args.dnn = False
-    val_args.plots = args.plots
-    val_args.save_json = False
-    val_args.save_hybrid = False
-    val_args.verbose = True
-    val_args.split = args.split
-    val_args.project = Path(args.project)
-    val_args.name = args.name
-    val_args.exist_ok = True
-    val_args.task = 'detect'
+    # --filter_class K: score the model's class K as the dataset's class 0 (person). The class
+    # names stored in a checkpoint are not reliable: the PEDRo checkpoints store
+    # {0: 'car', 1: 'pedestrian'} but detect pedestrians as class 0.
+    names = checkpoint_class_names(args.weights)
+    person_class = args.filter_class
+    LOGGER.info(f"Model classes as stored in the checkpoint: {names}")
+    if person_class is not None:
+        LOGGER.info(f"Scoring model class {person_class} as dataset class 0")
+    elif names and len(names) > 1:
+        LOGGER.warning("The model has several classes and --filter_class is not set: only predictions "
+                       "of class 0 can match the dataset's class 0")
+
+    # Validator settings: the defaults of the vendored default.yaml, with these overrides
+    from ultralytics.yolo.utils import DEFAULT_CFG
+    val_args = get_cfg(DEFAULT_CFG, dict(
+        mode='val', task='detect', data=args.data, split=args.split, imgsz=args.imgsz,
+        batch=args.batch, device=args.device, workers=args.workers, conf=args.conf, iou=args.iou,
+        max_det=args.max_det, half=args.half, plots=args.plots, save_json=False, save_hybrid=False,
+        verbose=True, project=str(args.project), name=args.name, exist_ok=True,
+        channels=args.channels, clip_length=args.clip_length, clip_stride=args.clip_stride,
+        classes=None if person_class is None else [person_class],
+    ))
+    # the kept predictions are compared with the dataset's single class
+    val_args.relabel_to = None if person_class is None else 0
     val_args.show_sequences = 3
+    # NERVE sequences can hold more channels than the model takes (5 VTEI bins + the radar
+    # channel): feed it the first `channels` of them
+    val_args.select_channels = args.channels
     
     validator = EventVideoDetectionValidator(
         video_config=video_config,
@@ -147,7 +160,8 @@ def main():
     parser.add_argument('--mode', choices=['zero_shot', 'inspect', 'info'], default='info',
                         help='Mode: zero_shot (evaluate), inspect (show weight info), info (show usage)')
     parser.add_argument('--filter_class', type=int, default=None,
-                        help='Only evaluate predictions for this class (e.g., 0 for pedestrian only)')
+                        help="Model class scored as the dataset's person class (class 0); predictions "
+                             "of other classes are ignored. PEDRo checkpoints: 0, Gen1: 1 (pedestrian)")
     
     args = parser.parse_args()
     
@@ -160,32 +174,40 @@ def main():
 ║  ZERO-SHOT (No training, test pretrained weights directly):  ║
 ║  ─────────────────────────────────────────────────────────── ║
 ║  python eval_pretrained.py --mode zero_shot \\                ║
-║      --weights /home/omansour/weights/pedro/reyolov8n_pedro.pt \\
+║      --weights /path/to/reyolov8n_pedro.pt \\                    ║
 ║      --data /path/to/your/data.yaml \\                        ║
 ║      --imgsz 346 --channels 5 \\                              ║
 ║      --clip_length 5 --clip_stride 5 \\                       ║
 ║      --filter_class 0                                        ║
 ║                                                              ║
-║  --filter_class 0 = Only evaluate pedestrian predictions     ║
-║                     (ignores two-wheeler predictions)        ║
+║  --filter_class K scores the model's class K as the          ║
+║  dataset's person class; other classes are ignored.          ║
 ║                                                              ║
 ║  INSPECT WEIGHTS (See what classes the model was trained on):║
 ║  ─────────────────────────────────────────────────────────── ║
 ║  python eval_pretrained.py --mode inspect \\                  ║
-║      --weights /home/omansour/weights/pedro/reyolov8n_pedro.pt║
+║      --weights /path/to/reyolov8n_pedro.pt                       ║
 ║                                                              ║
 ║  FEW-SHOT (Train with pretrained weights):                   ║
 ║  ─────────────────────────────────────────────────────────── ║
-║  Set in your experiment file (my_reyolov8_sequence.py):      ║
+║  Set in your experiment file (e.g. reyolov8_detection.py):   ║
 ║      self.pretrained = '/path/to/reyolov8n_pedro.pt'         ║
 ║  Then run normal training with fewer epochs.                 ║
 ║                                                              ║
 ║  CLASS MAPPING:                                              ║
 ║  ─────────────────────────────────────────────────────────── ║
-║  Pretrained: 0=pedestrian, 1=two-wheeler                     ║
-║  Your data:  0=person (maps to pedestrian)                   ║
+║  PEDRo checkpoints detect pedestrians as class 0 (although   ║
+║  they store the names 0=car, 1=pedestrian).                  ║
+║  Gen1 checkpoints: 0=car, 1=pedestrian.                      ║
 ║                                                              ║
-║  Use --filter_class 0 if your data only has pedestrians!     ║
+║  INPUT MATCHING:                                             ║
+║  ─────────────────────────────────────────────────────────── ║
+║  The PEDRo and Gen1 checkpoints were trained on VTEI with 5  ║
+║  bins over 50 ms: generate the dataset with that window      ║
+║  (frame_period_ms 50). The *_rps checkpoints (trained with   ║
+║  random polarity suppression) transfer much better: on the   ║
+║  NERVE DAVIS test split reyolov8n_pedro_rps.pt reaches 22.0  ║
+║  mAP50-95, reyolov8n_pedro.pt 12.7 (50 ms windows).          ║
 ║                                                              ║
 ╚══════════════════════════════════════════════════════════════╝
         """)

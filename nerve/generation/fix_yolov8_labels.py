@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Fix existing PEGMA datasets for YOLOv8 training.
+Fix existing NERVE datasets for YOLOv8 training.
 
 This script:
 1. Generates YOLO txt labels from COCO JSON annotations
@@ -90,12 +90,12 @@ def generate_yolo_txt_labels(coco_json_path, output_labels_dir, verbose=False):
 
 
 def fix_dataset(dataset_path, source='davis', verbose=True):
-    """Fix a PEGMA dataset for YOLOv8 training."""
+    """Fix a NERVE dataset for YOLOv8 training."""
     dataset_path = Path(dataset_path).resolve()
     
     if verbose:
         print("=" * 60)
-        print("Fixing PEGMA dataset for YOLOv8")
+        print("Fixing NERVE dataset for YOLOv8")
         print("=" * 60)
         print(f"Dataset: {dataset_path}")
         print(f"Source: {source}")
@@ -164,8 +164,8 @@ def fix_dataset(dataset_path, source='davis', verbose=True):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Fix PEGMA dataset for YOLOv8 training')
-    parser.add_argument('dataset', type=str, help='Path to PEGMA dataset')
+    parser = argparse.ArgumentParser(description='Fix NERVE dataset for YOLOv8 training')
+    parser.add_argument('dataset', type=str, help='Path to NERVE dataset')
     parser.add_argument('--source', '-s', type=str, default='davis',
                        help='Source name (prophesee, davis, etc.)')
     

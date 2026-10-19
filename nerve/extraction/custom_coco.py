@@ -120,7 +120,7 @@ class VisualCOCO(CustomCOCO):
             #print('loaded {} annotations.'.format(len(anns)))
             
         # RGBA
-        img = np.zeros((self.frame_height, self.frame_width, 4), dtype=np.int32)
+        img = np.zeros((self.frame_height, self.frame_width, 4), dtype=np.uint8)  # OpenCV >= 5 draws text on 8-bit images only
         
         black_color=(0,0,0,255)
 

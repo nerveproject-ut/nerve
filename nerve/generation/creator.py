@@ -17,6 +17,11 @@ from nerve.generation.label_writer import LabelWriter
 import sys
 from nerve.extraction.utils.dataset_utils import ResolveClassNamesToIds
 from nerve.extraction.mapping.mapping_utils import MapLabels
+import nerve.extraction.mapping.mapping_utils as _mapping_utils
+
+# The Infineon radar is raw data only.
+INFINEON_RAW_ONLY = ("nerve generate supports the TI radar only: the Infineon radar (infineon_radar) is "
+                     "raw data only.")
 
 
 def load_rgb_frame(session_path: str, frame_idx: int):
@@ -522,6 +527,16 @@ def dilate_sparse_radar(radar_frame, kernel_size=15):
     return dilated_frame.astype(np.uint8)
 
 
+def resize_radar_frame(radar_frame, height, width):
+    """Nearest-neighbour resize of a radar frame, (H, W) or (R, H, W), to (height, width)."""
+    import cv2
+    if radar_frame.shape[-2:] == (height, width):
+        return radar_frame
+    if radar_frame.ndim == 2:
+        return cv2.resize(radar_frame, (width, height), interpolation=cv2.INTER_NEAREST)
+    return np.stack([cv2.resize(c, (width, height), interpolation=cv2.INTER_NEAREST) for c in radar_frame])
+
+
 def fuse_radar_with_representation(dvs_representation, radar_frame):
     """
     Fuse radar point cloud as additional channel to DVS event representation.
@@ -535,33 +550,26 @@ def fuse_radar_with_representation(dvs_representation, radar_frame):
         dvs_representation: numpy array, shape (C, H, W) where C depends on representation:
                            - VTEI/mdes: bins channels (e.g., 5, 10)
                            - voxel_grid/shist: 2*bins channels (e.g., 10, 20)
-        radar_frame: numpy array, shape (H, W), values 0-255 (distance encoded as grayscale)
+        radar_frame: numpy array, shape (H, W) or (R, H, W) (the distance channel followed by
+                     the template's radar_extra_channels), values 0-255
         
     Returns:
-        fused_representation: numpy array, shape (C+1, H, W) with radar as last channel
+        fused_representation: numpy array, shape (C+R, H, W) with the radar channels last
     """
-    import cv2
-    
-    radar_normalized = radar_frame.astype(np.float32) / 255.0
-    
-    if radar_normalized.ndim == 2:
-        radar_channel = radar_normalized[np.newaxis, :, :]
-    else:
-        radar_channel = radar_normalized[0:1, :, :]
-    
-    target_h, target_w = dvs_representation.shape[1], dvs_representation.shape[2]
-    radar_h, radar_w = radar_channel.shape[1], radar_channel.shape[2]
-    
-    if (radar_h, radar_w) != (target_h, target_w):
-        resized = cv2.resize(
-            radar_channel[0], (target_w, target_h),
-            interpolation=cv2.INTER_NEAREST
-        )
-        radar_channel = resized[np.newaxis, :, :]
-    
+    radar_normalized = resize_radar_frame(radar_frame, dvs_representation.shape[1],
+                                          dvs_representation.shape[2]).astype(np.float32) / 255.0
+    radar_channel = radar_normalized[np.newaxis] if radar_normalized.ndim == 2 else radar_normalized
     fused = np.concatenate([dvs_representation, radar_channel], axis=0)
     
     return fused
+
+
+def annotation_distance(ann):
+    """Distance label of a (mapped) annotation: its L515 LiDAR avg_distance, expressed for the
+    destination camera by MapLabels, or -1.0 when the LiDAR depth was unreliable. These are the
+    distances the PNG/COCO datasets (YOLOv8, YOLOX) carry."""
+    d = float(ann.get('avg_distance', -1.0))
+    return d if d > 0 else -1.0
 
 
 def extract_bbox_distance_from_radar(bbox, radar_frame, width, height, max_dist):
@@ -628,7 +636,7 @@ def get_arguments():
       A list of parsed arguments.
     """
     parser = argparse.ArgumentParser(
-        description="PEGMA Dataset Generator - Creates datasets for YOLOX, YOLOv8, and ReYOLOv8 training.",
+        description="NERVE Dataset Generator - Creates datasets for YOLOX, YOLOv8, and ReYOLOv8 training.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -687,7 +695,7 @@ def generate_yolo_txt_labels(coco_json_path, output_labels_dir, verbose=False):
     """
     Convert COCO JSON annotations to YOLO txt format labels.
     
-    Adapted from original coco2yolo.py for PEGMA compatibility.
+    Adapted from original coco2yolo.py for NERVE compatibility.
     
     YOLOv8/YOLOX require labels as .txt files with format:
     class_id x_center y_center width height (all normalized 0-1)
@@ -746,7 +754,7 @@ def generate_yolo_txt_labels(coco_json_path, output_labels_dir, verbose=False):
         return 0
     
     # Build class ID mapping
-    # PEGMA uses filtered classes with original COCO IDs preserved
+    # NERVE uses filtered classes with original COCO IDs preserved
     # Map sorted COCO IDs to 0-indexed YOLO class indices
     # E.g., if filter_classes=['person', 'car'] → COCO IDs [1, 3] → YOLO indices {1:0, 3:1}
     categories = {cat['id']: cat for cat in coco.get('categories', [])}
@@ -901,13 +909,27 @@ def generate_data_yaml(dataset_root, settings, verbose=False):
     # Calculate channels
     if event_rep in ['vtei', 'mdes', 'ev_temporal_volume']:
         channels = bins
-    elif event_rep in ['voxel_grid', 'shist']:
+    elif event_rep in ['voxel_grid', 'shist', 'stacked_histogram']:
         channels = 2 * bins
     else:
         channels = 3  # Default PNG
-    
+
     if has_radar and is_hdf5:
         channels += 1  # Radar fusion adds 1 channel
+
+    # Channels, resolution and representation name of the stored data, if the dataset holds any
+    stored_shape, stored_repr = None, None
+    if is_hdf5:
+        import h5py
+        import hdf5plugin  # noqa: F401 (Blosc filter)
+        pattern = ('sequence_*/event_representations_v2/*/event_representations.h5', 'data') if is_rvt \
+            else (f'data/{source}/*.h5', '1mp')
+        stored = sorted(dataset_path.glob(f'{splits[0]}/{pattern[0]}'))
+        if stored:
+            with h5py.File(stored[0], 'r') as f:
+                stored_shape = f[pattern[1]].shape[1:]  # (C, H, W)
+            stored_repr = stored[0].parent.name if is_rvt else None
+            channels = int(stored_shape[0])
     
     # Get distance settings if radar is present
     max_dist = 10.0
@@ -981,7 +1003,7 @@ def generate_data_yaml(dataset_root, settings, verbose=False):
     
     # Generate YAML content
     yaml_lines = [
-        "# PEGMA Dataset Configuration",
+        "# NERVE Dataset Configuration",
         f"# Auto-generated for {source.upper()} sensor",
         f"# Output format: {'HDF5 sequences' if is_hdf5 else 'PNG images with YOLO txt labels'}",
         "",
@@ -992,7 +1014,9 @@ def generate_data_yaml(dataset_root, settings, verbose=False):
     # For YOLOv8: use 'images' (symlink to 'data') so label auto-discovery works
     # For ReYOLOv8/HDF5: use 'data' directly
     for split in splits:
-        if is_hdf5:
+        if is_rvt:
+            yaml_lines.append(f"{split}: {split}")  # RVT: sequence_NNNNNN/ directories of the split
+        elif is_hdf5:
             yaml_lines.append(f"{split}: {split}/data/{source}")
         else:
             yaml_lines.append(f"{split}: {split}/images/{source}")
@@ -1001,6 +1025,8 @@ def generate_data_yaml(dataset_root, settings, verbose=False):
     
     # Add label paths
     for split in splits:
+        if is_rvt:
+            continue  # labels are inside each sequence (labels_v2/)
         if is_hdf5:
             yaml_lines.append(f"{split}_labels: {split}/labels/{source}")
         else:
@@ -1027,10 +1053,13 @@ def generate_data_yaml(dataset_root, settings, verbose=False):
         
         if is_rvt:
             # RVT-specific parameters
-            ev_repr_name = f"{event_rep}_dt={int(frame_period_ms)}_nbins={bins}"
-            # output_shape is [W, H], but resolution_hw expects [H, W]
-            output_shape = settings[0].get('output_shape', [304, 240])
-            resolution_hw = [output_shape[1], output_shape[0]]
+            ev_repr_name = stored_repr or f"{event_rep}_dt={int(frame_period_ms)}_nbins={bins}"
+            if stored_shape is not None:
+                resolution_hw = [int(stored_shape[1]), int(stored_shape[2])]
+            else:
+                # output_shape is [W, H], but resolution_hw expects [H, W]
+                output_shape = settings[0].get('output_shape', [304, 240])
+                resolution_hw = [output_shape[1], output_shape[0]]
             yaml_lines.extend([
                 "",
                 "# RVT model parameters",
@@ -1064,6 +1093,21 @@ def generate_data_yaml(dataset_root, settings, verbose=False):
     yaml_path = dataset_path / 'data.yaml'
     with open(yaml_path, 'w') as f:
         f.write('\n'.join(yaml_lines) + '\n')
+
+    # PNG datasets with a fused DVS+radar modality: data_radar.yaml points images and COCO annotations at it
+    # (the DVS+Radar YOLOv8 recipes train on it; YOLOX selects the fused source by name)
+    fused = settings[0].get('fused_modality_name') or f"{source}_radar"
+    if not is_hdf5 and settings[0].get('fuse_dvs_radar_png') and \
+            all((dataset_path / split / 'data' / fused).is_dir() for split in splits):
+        radar_lines = [line.replace(f"/images/{source}", f"/images/{fused}")
+                            .replace(f"/annotations/{source}.json", f"/annotations/{fused}.json")
+                       if line.split(':')[0] in [f"{sp}{suffix}" for sp in splits for suffix in ('', '_ann')] else line
+                       for line in yaml_lines]
+        radar_lines[1] = f"# Auto-generated for {source.upper()} sensor fused with the TI radar ({fused})"
+        with open(dataset_path / 'data_radar.yaml', 'w') as f:
+            f.write('\n'.join(radar_lines) + '\n')
+        if verbose:
+            print(f"✓ Generated data_radar.yaml ({fused})")
     
     if verbose:
         print(f"\n✓ Generated data.yaml: {yaml_path}")
@@ -1149,6 +1193,8 @@ def extract_from_single_session(session_path:str, settings:list, label_writers:d
         filter_class_ids: List of COCO category IDs to include (None = all classes)
     """
     assert os.path.isdir(result_dir)
+    # boxes that collapse at the border of a camera view are left out unless the template keeps them
+    _mapping_utils.KEEP_COLLAPSED_BOXES = bool(settings[0].get('keep_collapsed_boxes', False)) if settings else False
     
     if verbose:
         print("Starting to analyze session " + session_path)
@@ -1174,8 +1220,7 @@ def extract_from_single_session(session_path:str, settings:list, label_writers:d
             el['data_path'] = os.path.join(session_path, "ti_radar")
             sources['ti_radar'] = Radar_source(el, transform_annotation_radar)
         elif el['data'] == 'infineon_radar':
-            el['data_path'] = os.path.join(session_path, "infineon_radar")
-            sources['infineon_radar'] = Radar_source(el, transform_annotation_radar)
+            raise ValueError(INFINEON_RAW_ONLY)
         else:
             print("I don't know how to handle setting {} ..".format(el))
             raise Exception
@@ -1233,6 +1278,19 @@ def extract_from_single_session(session_path:str, settings:list, label_writers:d
     
     step_time_ms = maximum_frame_period_ms
     total_steps = int((minimum_duration_ms - end_time_to_be_skipped_ms) // step_time_ms)
+
+    # Stretches of this session that cannot be used (frozen RGB, DAVIS346 gaps, lost radar frames; see
+    # nerve/quality.py). After the alignment above every stream stands at max_delay on the RGB clock, so
+    # step i covers (max_delay + i * step, max_delay + (i + 1) * step].
+    invalid = []
+    if (settings[0].get('skip_invalid_intervals', True) if settings else True):
+        from nerve.quality import invalid_intervals, overlaps
+        invalid = invalid_intervals(os.path.basename(os.path.normpath(session_path)), [k for k in sources if k != 'rgb'])
+    skipped_steps = 0
+
+    def skip_step(i):
+        t0 = (max_delay + i * step_time_ms) / 1e3
+        return bool(invalid) and overlaps(invalid, t0, t0 + step_time_ms / 1e3)
     
     if verbose:
         print("extracting {} frames @ {:.2f} Hz. Total time coverage: {:.2f} seconds".format(
@@ -1247,6 +1305,10 @@ def extract_from_single_session(session_path:str, settings:list, label_writers:d
         
         # Detect output format (default: reyolov8, alternative: rvt)
         output_format = settings[0].get('output_format', 'reyolov8') if settings else 'reyolov8'
+        # distance labels: 'lidar' (annotation avg_distance, as in the PNG/COCO datasets) or 'radar'
+        distance_source = settings[0].get('distance_source', 'lidar') if settings else 'lidar'
+        if distance_source not in ('lidar', 'radar'):
+            raise ValueError(f"distance_source must be 'lidar' or 'radar', not {distance_source!r}")
         ev_repr_name = settings[0].get('event_representation', 'stacked_histogram')
         bins = settings[0].get('bins', 10)
         frame_period_ms = settings[0].get('frame_period_ms', 50.0)
@@ -1293,25 +1355,35 @@ def extract_from_single_session(session_path:str, settings:list, label_writers:d
                     print(f"  Session ended early at frame {i}/{total_steps}")
                 break
 
+            # Radar frame of this step (rendered once: the history channel advances per step):
+            # the distance channel, then the template's radar_extra_channels
+            radar_pc_frame = None
+            if has_radar and 'ti_radar' in generated_data:
+                radar_data = generated_data['ti_radar']
+                radar_pc_frame = sources['ti_radar'].create_frame_from_points(radar_data[2])
+                radar_pc_frame = (radar_pc_frame * 255.0 / radar_max_dist).clip(0, 255).astype(np.uint8)
+                if radar_dilation > 0:
+                    radar_pc_frame = dilate_sparse_radar(radar_pc_frame, kernel_size=radar_dilation)
+                extra = sources['ti_radar'].render_extra_channels(radar_data[2], radar_data[3], radar_pc_frame,
+                                                                  frame_idx=radar_data[0])
+                if extra:
+                    radar_pc_frame = np.stack([radar_pc_frame] + extra)
+
+            if skip_step(i):  # left out (after the radar rendering, so a history channel keeps decaying)
+                skipped_steps += 1
+                pbar.update(1)
+                del generated_data
+                continue
+
             # Accumulate frames (DVS + labels + radar)
             for s in generated_data:
                 if s != 'rgb' and s != 'ti_radar':
                     session_buffers[s].append(generated_data[s])
                     label_buffers[s].append(generated_data['rgb'])
                     
-                    # Store corresponding radar frame for fusion
+                    # Store corresponding radar frame for fusion (None: no radar frame this step)
                     if has_radar:
-                        if 'ti_radar' in generated_data:
-                            radar_data = generated_data['ti_radar']
-                            radar_pc_frame = sources['ti_radar'].create_frame_from_points(radar_data[2])
-                            radar_pc_frame = (radar_pc_frame * 255.0 / radar_max_dist).clip(0, 255).astype(np.uint8)
-                            
-                            if radar_dilation > 0:
-                                radar_pc_frame = dilate_sparse_radar(radar_pc_frame, kernel_size=radar_dilation)
-                            
-                            radar_buffers[s].append(radar_pc_frame)
-                        else:
-                            radar_buffers[s].append(None)
+                        radar_buffers[s].append(radar_pc_frame)
             
             pbar.update(1)
             del generated_data
@@ -1330,15 +1402,18 @@ def extract_from_single_session(session_path:str, settings:list, label_writers:d
                         result_dir, current_index, mapping, label_writers[s], verbose,
                         radar_frames=radar_frames_for_source, radar_max_dist=radar_max_dist,
                         radar_dilation=radar_dilation, filter_class_ids=filter_class_ids,
-                        ev_repr_name=ev_repr_name, frame_period_ms=frame_period_ms,
-                        fuse_radar_channel=fuse_radar_channel
+                        # timestamps follow the spacing of the stored frames (the step of the
+                        # slowest stream, e.g. the radar)
+                        ev_repr_name=ev_repr_name, frame_period_ms=step_time_ms,
+                        fuse_radar_channel=fuse_radar_channel, distance_source=distance_source
                     )
                 else:
                     store_sequence_data(
                         s, sources[s], session_buffers[s], label_buffers[s],
                         result_dir, current_index, mapping, label_writers[s], verbose,
                         radar_frames=radar_frames_for_source, radar_max_dist=radar_max_dist,
-                        radar_dilation=radar_dilation, filter_class_ids=filter_class_ids
+                        radar_dilation=radar_dilation, filter_class_ids=filter_class_ids,
+                        distance_source=distance_source
                     )
         
         current_index += 1
@@ -1365,6 +1440,16 @@ def extract_from_single_session(session_path:str, settings:list, label_writers:d
 
             if len(generated_data) < len(sources):
                 break
+
+            if skip_step(i):  # left out; clips start afresh after the stretch
+                skipped_steps += 1
+                for s in clip_buffers:
+                    clip_buffers[s].clear()
+                    label_buffers[s].clear()
+                frame_count = 0
+                pbar.update(1)
+                del generated_data
+                continue
 
             for s in generated_data:
                 if s != 'rgb':
@@ -1429,6 +1514,10 @@ def extract_from_single_session(session_path:str, settings:list, label_writers:d
             if verbose:
                 print(f"  DVS-Radar PNG fusion enabled: {dvs_source_key} + ti_radar → {fused_modality_name}")
                 print(f"  Fusion dilation kernel: {fusion_dilation}")
+            if verbose and fusion_dilation > 0 and getattr(sources['ti_radar'], 'radar_dilation', 0) > 0:
+                rd = sources['ti_radar'].radar_dilation
+                print(f"  Radar footprint in the fused images: {rd + fusion_dilation - 1} px (radar_dilation {rd}, "
+                      f"then fusion_dilation {fusion_dilation}); fusion_dilation 0 fuses the radar image as stored")
         else:
             fuse_dvs_radar = False  # Disable if ti_radar not present
         
@@ -1443,6 +1532,12 @@ def extract_from_single_session(session_path:str, settings:list, label_writers:d
 
             if len(generated_data) < len(sources):
                 break
+
+            if skip_step(i):
+                skipped_steps += 1
+                pbar.update(1)
+                del generated_data
+                continue
 
             # Store individual source data
             for s in generated_data:
@@ -1485,6 +1580,10 @@ def extract_from_single_session(session_path:str, settings:list, label_writers:d
             del generated_data
         
         pbar.close()
+
+    if skipped_steps:
+        print(f"  {os.path.basename(os.path.normpath(session_path))}: left out {skipped_steps} of {total_steps} steps "
+              f"in stretches that cannot be used (nerve/quality.py)")
 
     for s in sources:
         sources[s].Close()
@@ -1699,16 +1798,61 @@ def store_fused_dvs_radar_data(dvs_key: str, dvs_source: DataSource, radar_sourc
     
     return fused_data_path, height, width, fused_rel_path
 
+class _SequenceWriter:
+    """Write the frames of one sequence to an HDF5 dataset as they are produced.
+
+    Frames go straight to disk, one frame per chunk (training reads clips frame by frame;
+    h5py's automatic chunks span ~34 frames, so each read would decompress all of them).
+    Average pooling yields float64 means of small integers; they are stored as float32.
+    The file is written under a temporary name and moved into place by close().
+    """
+
+    def __init__(self, path, key, num_frames):
+        self.path, self.key, self.num_frames = path, key, num_frames
+        self.tmp_path = path + '.part'
+        self.file = None
+        self.dset = None
+
+    def write(self, idx, frame):
+        import h5py
+        import hdf5plugin
+        frame = np.asarray(frame)
+        if frame.dtype == np.float64:
+            frame = frame.astype(np.float32)
+        if self.dset is None:
+            self.file = h5py.File(self.tmp_path, 'w')
+            self.dset = self.file.create_dataset(
+                self.key, shape=(self.num_frames,) + frame.shape, dtype=frame.dtype,
+                chunks=(1,) + frame.shape, **hdf5plugin.Blosc(cname='zstd'))
+        elif frame.shape != self.dset.shape[1:] or frame.dtype != self.dset.dtype:
+            raise ValueError(f'frame {idx} is {frame.dtype} {frame.shape}, the sequence '
+                             f'{self.dset.dtype} {self.dset.shape[1:]}')
+        self.dset[idx] = frame
+
+    def close(self):
+        if self.dset is None:
+            raise ValueError(f'no frames written to {self.path}')
+        self.file.close()
+        os.replace(self.tmp_path, self.path)
+
+    def abort(self):
+        if self.file is not None:
+            self.file.close()
+        if os.path.exists(self.tmp_path):
+            os.remove(self.tmp_path)
+
+
 def store_sequence_data(key:str, source:DataSource, frames_data:list, frames_labels:list, 
                         result_dir:str, current_idx:int, mapping:Mapping, label_writer:LabelWriter,
                         verbose=False, radar_frames:list=None, radar_max_dist:float=10.0, 
-                        radar_dilation:int=15, filter_class_ids:list=None):
+                        radar_dilation:int=15, filter_class_ids:list=None, distance_source:str='lidar'):
     """
     Store a sequence of frames for ReYOLOv8 compatibility with optional radar fusion.
     
     EXTENDED from original ReYOLOv8 scripts to support:
     - Radar fusion: Add radar as additional channel (DVS_channels + 1)
-    - Distance labels: Extract distance from radar, store as 6th column
+    - Distance labels (6th column): the annotation's LiDAR distance (distance_source='lidar',
+      as in the PNG/COCO datasets) or the mean radar distance inside the box ('radar')
     
     Original compatibility maintained:
     - HDF5 dataset key is '1mp' (matching original)
@@ -1730,6 +1874,7 @@ def store_sequence_data(key:str, source:DataSource, frames_data:list, frames_lab
         radar_max_dist: Maximum radar distance in meters (for distance denormalization)
         radar_dilation: Dilation kernel size for sparse radar (0 = disabled, 15 = default)
         filter_class_ids: List of COCO category IDs being used (for COCO ID -> YOLO index mapping)
+        distance_source: 'lidar' (annotation avg_distance) or 'radar' (mean radar distance in the box)
     """
     import h5py
     import hdf5plugin
@@ -1745,9 +1890,9 @@ def store_sequence_data(key:str, source:DataSource, frames_data:list, frames_lab
     if verbose:
         print(f"  Storing {len(frames_data)} frames to {seq_name}")
     
-    # Process all frames into event representations
+    # Process all frames into event representations (written to seq_path as they are made)
     # This matches lines 160-171 in singleShot_eventDataHandler_GEN1.py
-    imgs = []
+    writer = _SequenceWriter(seq_path, '1mp', len(frames_data))  # key '1mp', which the ReYOLOv8 data loader reads
     labels = []
     
     height = None
@@ -1826,22 +1971,23 @@ def store_sequence_data(key:str, source:DataSource, frames_data:list, frames_lab
             if radar_frame_data is not None:
                 # Resize radar to match DVS if needed (radar may be projected at
                 # template output_shape which differs from native DVS resolution)
-                if radar_frame_data.shape != (height, width):
-                    import cv2 as _cv2_r
-                    radar_frame_data = _cv2_r.resize(
-                        radar_frame_data, (width, height),
-                        interpolation=_cv2_r.INTER_NEAREST
-                    )
+                radar_frame_data = resize_radar_frame(radar_frame_data, height, width)
                 try:
+                    n_radar = 1 if radar_frame_data.ndim == 2 else radar_frame_data.shape[0]
                     representation = fuse_radar_with_representation(representation, radar_frame_data)
                     if verbose and frame_idx == 0:
-                        print(f"  Radar fusion: {representation.shape[0]-1} DVS channels + 1 radar channel = {representation.shape[0]} total")
+                        print(f"  Radar fusion: {representation.shape[0]-n_radar} DVS channels + {n_radar} radar channel(s) = {representation.shape[0]} total")
                 except Exception as e:
                     if verbose:
                         print(f"  Warning: Radar fusion failed for frame {frame_idx}: {e}")
                     radar_frame_data = None  # Mark as unavailable
         
-        imgs.append(representation)
+        try:
+            writer.write(frame_idx, representation)
+        except Exception:
+            writer.abort()
+            raise
+        frames_data[frame_idx] = None  # release the frame's raw events
         
         # Convert labels to YOLO format for this frame
         # NOW WITH DISTANCE AS 6TH COLUMN (for distance estimation support)
@@ -1887,13 +2033,18 @@ def store_sequence_data(key:str, source:DataSource, frames_data:list, frames_lab
                 box_w = bbox[2] / width
                 box_h = bbox[3] / height
                 
-                # DISTANCE EXTRACTION: Extract from radar if available
-                distance = -1.0  # Default: no distance available
-                if radar_frame_data is not None:
-                    yolo_bbox = [class_id, center_x, center_y, box_w, box_h]
-                    distance = extract_bbox_distance_from_radar(
-                        yolo_bbox, radar_frame_data, width, height, radar_max_dist
-                    )
+                # DISTANCE LABEL: the annotation's LiDAR distance, or (distance_source='radar')
+                # the mean radar distance inside the box; -1 if unavailable
+                distance = -1.0
+                if distance_source == 'radar':
+                    if radar_frame_data is not None:
+                        yolo_bbox = [class_id, center_x, center_y, box_w, box_h]
+                        distance = extract_bbox_distance_from_radar(
+                            yolo_bbox, radar_frame_data if radar_frame_data.ndim == 2 else radar_frame_data[0],
+                            width, height, radar_max_dist
+                        )
+                else:
+                    distance = annotation_distance(ann)
                 
                 # Store with 6 columns: [class, cx, cy, w, h, distance]
                 frame_bboxes.append([class_id, center_x, center_y, box_w, box_h, distance])
@@ -1914,21 +2065,8 @@ def store_sequence_data(key:str, source:DataSource, frames_data:list, frames_lab
                 f"ReYOLOv8 {key} frame {frame_idx}"
             )
     
-    # Stack frames: shape (num_frames, channels, height, width)
-    # Matches line 193 in singleShot_eventDataHandler_GEN1.py
-    imgs_array = np.stack(imgs, axis=0)
-    del imgs
-    
-    # Save HDF5 with key '1mp' and Blosc compression
-    # EXACTLY matches save_compressed_clip() in utils.py (lines 113-122)
-    with h5py.File(seq_path, 'w') as hf:
-        hf.create_dataset(
-            '1mp',  # MUST be '1mp' to match original scripts
-            data=imgs_array,
-            **hdf5plugin.Blosc(cname='zstd')  # Match original compression
-        )
-    
-    del imgs_array
+    # (num_frames, channels, height, width) under key '1mp', Blosc zstd as in save_compressed_clip()
+    writer.close()
     
     # Save labels as np.array(labels, dtype=object)
     # EXACTLY matches line 125 in utils.py
@@ -1937,8 +2075,11 @@ def store_sequence_data(key:str, source:DataSource, frames_data:list, frames_lab
     # Labels go in labels/ directory with same naming
     label_name = 'sequence_00_subseq_' + str(current_idx).zfill(7) + '.npy'
     
-    # Create labels directory structure matching images
-    labels_base = base_path.replace('/data/', '/labels/').replace('\\data\\', '\\labels\\')
+    # Create labels directory structure matching images: labels/<key> next to data/<key>. Only the last
+    # data/ of the path is the dataset's (the output directory can have data/ in its path too).
+    cut = max(base_path.rfind('/data/'), base_path.rfind('\\data\\'))
+    labels_base = base_path if cut < 0 else \
+        base_path[:cut + 1] + 'labels' + base_path[cut + 5:]
     os.makedirs(labels_base, exist_ok=True)
     label_path = os.path.join(labels_base, label_name)
     
@@ -1949,8 +2090,8 @@ def store_sequence_data(key:str, source:DataSource, frames_data:list, frames_lab
         boxes_with_dist = sum(np.sum(l[:, 5] > 0) if len(l) > 0 else 0 for l in labels)
         print(f"  Saved {len(labels)} frames with {total_boxes} total boxes")
         if radar_frames is not None:
-            print(f"  Distance annotations: {boxes_with_dist}/{total_boxes} boxes have valid radar distance")
-            if boxes_with_dist == 0:
+            print(f"  Distance annotations: {boxes_with_dist}/{total_boxes} boxes have a {distance_source} distance")
+            if boxes_with_dist == 0 and distance_source == 'radar':
                 # Count how many frames had radar data
                 frames_with_radar = sum(1 for rf in radar_frames if rf is not None and np.count_nonzero(rf) > 0)
                 total_radar_pixels = sum(np.count_nonzero(rf) if rf is not None else 0 for rf in radar_frames)
@@ -1971,6 +2112,7 @@ def store_rvt_sequence_data(key: str, source, frames_data: list, frames_labels: 
                             verbose=False, radar_frames: list = None, radar_max_dist: float = 10.0,
                             radar_dilation: int = 15, filter_class_ids: list = None,
                             ev_repr_name: str = 'stacked_histogram_dt=50_nbins=10',
+                            distance_source: str = 'lidar',
                             frame_period_ms: float = 50.0, fuse_radar_channel: bool = True):
     """
     Store a sequence in RVT-compatible format.
@@ -1997,7 +2139,7 @@ def store_rvt_sequence_data(key: str, source, frames_data: list, frames_labels: 
         radar_dilation: Radar dilation kernel size
         filter_class_ids: COCO category IDs to include
         ev_repr_name: Event representation name (for directory naming)
-        frame_period_ms: Frame period in milliseconds
+        frame_period_ms: Time between stored frames in milliseconds (sets timestamps_us)
         fuse_radar_channel: Whether to fuse radar as additional channel
     """
     import h5py
@@ -2032,8 +2174,9 @@ def store_rvt_sequence_data(key: str, source, frames_data: list, frames_labels: 
     else:
         coco_to_yolo_idx = None
     
-    # Process frames
-    imgs = []
+    # Process frames (event representations are written to disk as they are made)
+    ev_repr_path = os.path.join(ev_repr_dir, 'event_representations.h5')
+    writer = _SequenceWriter(ev_repr_path, 'data', len(frames_data))  # RVT uses the 'data' key
     all_labels = []
     timestamps_us = []
     objframe_idx_2_label_idx = []
@@ -2101,12 +2244,7 @@ def store_rvt_sequence_data(key: str, source, frames_data: list, frames_labels: 
         if has_radar and frame_idx < len(radar_frames) and fuse_radar_channel:
             radar_frame_data = radar_frames[frame_idx]
             if radar_frame_data is not None:
-                if radar_frame_data.shape != (height, width):
-                    import cv2 as _cv2_r2
-                    radar_frame_data = _cv2_r2.resize(
-                        radar_frame_data, (width, height),
-                        interpolation=_cv2_r2.INTER_NEAREST
-                    )
+                radar_frame_data = resize_radar_frame(radar_frame_data, height, width)
                 try:
                     representation = fuse_radar_with_representation(representation, radar_frame_data)
                 except Exception as e:
@@ -2114,8 +2252,12 @@ def store_rvt_sequence_data(key: str, source, frames_data: list, frames_labels: 
                         print(f"  Warning: Radar fusion failed for frame {frame_idx}: {e}")
                     radar_frame_data = None
         
-        imgs.append(representation)
-        
+        try:
+            writer.write(frame_idx, representation)
+        except Exception:
+            writer.abort()
+            raise
+        frames_data[frame_idx] = None  # release the frame's raw events
 
         frame_labels = frames_labels[frame_idx]
         frame_has_labels = frame_labels is not None and len(frame_labels) > 0
@@ -2148,17 +2290,15 @@ def store_rvt_sequence_data(key: str, source, frames_data: list, frames_labels: 
                 else:
                     class_id = coco_cat_id - 1
                 
-                # Extract distance from radar if available
-                distance = -1.0
-                if has_radar and frame_idx < len(radar_frames):
+                # Distance label: the annotation's LiDAR distance, or (distance_source='radar')
+                # the mean radar distance inside the box; -1 if unavailable
+                distance = annotation_distance(ann) if distance_source != 'radar' else -1.0
+                if distance_source == 'radar' and has_radar and frame_idx < len(radar_frames):
                     radar_for_dist = radar_frames[frame_idx]
                     if radar_for_dist is not None:
-                        if radar_for_dist.shape != (height, width):
-                            import cv2 as _cv2_r3
-                            radar_for_dist = _cv2_r3.resize(
-                                radar_for_dist, (width, height),
-                                interpolation=_cv2_r3.INTER_NEAREST
-                            )
+                        radar_for_dist = resize_radar_frame(radar_for_dist, height, width)
+                        if radar_for_dist.ndim == 3:
+                            radar_for_dist = radar_for_dist[0]  # the distance channel
                         center_x = (bbox[0] + bbox[2] / 2) / width
                         center_y = (bbox[1] + bbox[3] / 2) / height
                         box_w = bbox[2] / width
@@ -2198,17 +2338,8 @@ def store_rvt_sequence_data(key: str, source, frames_data: list, frames_labels: 
                         f"RVT {key} frame {frame_idx}"
                     )
     
-    # Stack all frames: (num_frames, channels, height, width)
-    imgs_array = np.stack(imgs, axis=0)
-    
-    # Save event representations HDF5
-    ev_repr_path = os.path.join(ev_repr_dir, 'event_representations.h5')
-    with h5py.File(ev_repr_path, 'w') as hf:
-        hf.create_dataset(
-            'data',  # RVT uses 'data' key
-            data=imgs_array,
-            **hdf5plugin.Blosc(cname='zstd')
-        )
+    # Event representations: (num_frames, channels, height, width)
+    writer.close()
     
     # Save timestamps
     np.save(os.path.join(ev_repr_dir, 'timestamps_us.npy'), np.array(timestamps_us, dtype=np.int64))
@@ -2223,7 +2354,7 @@ def store_rvt_sequence_data(key: str, source, frames_data: list, frames_labels: 
         ('h', np.float64),
         ('class_id', np.int64),
         ('class_confidence', np.float64),
-        ('distance', np.float64)  # Distance extension for PEGMA
+        ('distance', np.float64)  # Distance extension for NERVE
     ])
     
     if len(all_labels) > 0:
@@ -2290,17 +2421,100 @@ def store_rvt_sequence_data(key: str, source, frames_data: list, frames_labels: 
         total_boxes = len(all_labels)
         boxes_with_dist = sum(1 for l in all_labels if l[7] > 0)  # distance is index 7
         print(f"  Saved RVT sequence: {len(frames_data)} frames, {total_boxes} boxes")
-        if has_radar:
-            print(f"  Distance annotations: {boxes_with_dist}/{total_boxes} boxes have valid radar distance")
+        print(f"  Distance annotations: {boxes_with_dist}/{total_boxes} boxes have a {distance_source} distance")
     
     # Also add to COCO annotations for compatibility
     mid_frame_idx = len(frames_labels) // 2
     seq_path_rel = os.path.join(key, seq_name)
     label_writer.add_data(frames_labels[mid_frame_idx], mapping, seq_path_rel,
                          (height, width), sequence_idx, source.Transform_annotation)
-    
-    del imgs_array
-    del imgs
+
+
+def generation_options(settings: list) -> dict:
+    """Options of a template that hold for the whole dataset, read as `nerve generate` reads them."""
+    filter_class_ids = None
+    for s in settings:
+        if 'filter_classes' in s:
+            filter_class_ids = ResolveClassNamesToIds(s['filter_classes'])
+            break
+        if 'only_classes' in s:
+            filter_class_ids = s['only_classes']
+            break
+    return {
+        'filter_class_ids': filter_class_ids,
+        'clip_mode': settings[0].get('clip_mode', 'single_frame'),
+        'clip_length': settings[0].get('clip_length', 1),
+        'clip_stride': settings[0].get('clip_stride', 1),
+        'output_format': settings[0].get('output_format', 'reyolov8'),
+    }
+
+
+def generate_split(session_paths: list, settings: list, result_dir: str, add: bool = False,
+                   verbose: bool = False):
+    """Generate the sessions, one after another, into result_dir (the split directory).
+
+    This is what `nerve generate` does without --jobs, and what each of its workers does with one
+    session. The caller checks result_dir beforehand (--clean, --add) and writes data.yaml and
+    view_samples/ afterwards.
+
+    Returns:
+        (first index, index after the last frame or sequence, samples collected for view_samples)
+    """
+    reset_collected_samples()
+    opts = generation_options(settings)
+    filter_class_ids = opts['filter_class_ids']
+    is_rvt = opts['output_format'] == 'rvt'
+
+    label_writers = {}
+    if is_rvt:
+        # labels go into each sequence (labels_v2/); the COCO writers are not saved
+        annotations_dir = os.path.join(result_dir, '_rvt_annotations_tmp')
+        for s in settings:
+            name = s['data']
+            label_writers[name] = LabelWriter(os.path.join(annotations_dir, name + '.json'),
+                                              filter_class_ids=filter_class_ids)
+        os.makedirs(result_dir, exist_ok=True)
+        data_path = result_dir
+        if add:
+            from nerve.generation.merge_datasets import next_index
+            current_index = next_index(result_dir, 'rvt')  # after the highest sequence_NNNNNN
+        else:
+            current_index = 0
+    else:
+        annotations_dir = os.path.join(result_dir, 'annotations')
+        data_path = os.path.join(result_dir, 'data')
+        for s in settings:
+            name = s['data']
+            label_writers[name] = LabelWriter(os.path.join(annotations_dir, name + '.json'),
+                                              filter_class_ids=filter_class_ids)
+        for s in settings:
+            if s.get('fuse_dvs_radar_png', False):
+                fused = s.get('fused_modality_name', f"{s['data']}_radar")
+                label_writers[fused] = LabelWriter(os.path.join(annotations_dir, fused + '.json'),
+                                                   filter_class_ids=filter_class_ids)
+                break
+        for d in (result_dir, annotations_dir, data_path):
+            os.makedirs(d, exist_ok=True)
+        current_index = list(label_writers.values())[0].get_last_image_index() + 1 if add else 0
+
+    start_index = current_index
+    for session_path in tqdm(session_paths, desc="Sessions"):
+        current_index = extract_from_single_session(
+            session_path, settings, label_writers, data_path, current_index,
+            clip_mode=opts['clip_mode'], clip_length=opts['clip_length'],
+            clip_stride=opts['clip_stride'], verbose=verbose, filter_class_ids=filter_class_ids)
+        if not is_rvt:  # after each session, so a crash loses at most the session being generated
+            for w in label_writers.values():
+                w.write_file()
+        gc.collect()
+
+    if not is_rvt:
+        for w in label_writers.values():
+            w.write_file()
+    elif os.path.exists(annotations_dir):
+        shutil.rmtree(annotations_dir, ignore_errors=True)
+
+    return start_index, current_index, list(get_collected_samples())
 
 
 def main():
@@ -2392,8 +2606,8 @@ def main():
             current_index = 0
         else:
             # For RVT, count existing sequences
-            existing_seqs = [d for d in os.listdir(result_dir) if d.startswith('sequence_')]
-            current_index = len(existing_seqs)
+            from nerve.generation.merge_datasets import next_index
+            current_index = next_index(result_dir, 'rvt')  # after the highest sequence_NNNNNN
     else:
         # Standard format: use annotations/ and data/ subdirectories
         annotations_dir = os.path.join(result_dir, 'annotations')
@@ -2432,7 +2646,7 @@ def main():
     
     if verbose:
         print("="*70)
-        print("PEGMA Dataset Generation")
+        print("NERVE Dataset Generation")
         print("="*70)
         print(f"Mode: {clip_mode}")
         if split_name:

@@ -92,6 +92,7 @@ dist_loss_mult: 1.0  # distance loss multiplier
 clip_length: 11
 clip_stride: 11
 channels: 10
+event_channels:   # Polarity augmentations (invert, suppress) act on the first N channels only (null=all); radar channels follow them
 select_channels:   # Channel selection: null=all, int=first N channels (for DDP compatibility)
 #### Other settings
 rect: True

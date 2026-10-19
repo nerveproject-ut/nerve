@@ -35,12 +35,19 @@ class YOLOXBase(BaseConfig):
         self.act = 'silu'
         
         # YOLOX Training Parameters
-        self.input_size = (416, 416)
-        self.test_size = (416, 416)
+        self.input_size = (416, 416)  # (height, width)
+        self.test_size = (416, 416)   # (height, width)
         self.mosaic_scale = (0.5, 1.5)
-        self.random_size = (10, 20)
+        # Multi-scale training: input heights from random_size[0]*32 to random_size[1]*32.
+        # None = input height/32 -/+ multiscale_range, i.e. centred on the input size (a fixed
+        # (10, 20) suits 640-pixel inputs only: with event-camera sizes such as 288x384 it trains
+        # at 1.1-2.2x the test scale).
+        self.random_size = None
+        self.multiscale_range = 3
         
         self.max_labels = 20  # Max number of labels per image (OLD: 20)
+        self.pretrained = None  # weights to fine-tune from (a YOLOX checkpoint; matching layers are loaded)
+        self.basic_lr_per_img = None  # learning rate per image (None = the exp file's 0.01 / 64)
         self.eval_interval = 2  # Validate every N epochs (OLD: 2)
         self.save_history_ckpt = True
         self.warmup_epochs = 2  # OLD: 2
@@ -60,9 +67,9 @@ class YOLOXBase(BaseConfig):
         self.hsv_prob = 0  # Disabled for event cameras (maps to hsv_h)
         
         # YOLOX Evaluation
-        # Higher test_conf for cleaner visualizations (reduces false positive clutter)
-        # For AP calculation, predictions are sorted by confidence anyway
-        self.test_conf = 0.25  # Changed from 0.01 to reduce visual FPs
+        # Detections below test_conf are dropped before AP is computed, so a high value cuts
+        # the precision-recall curve short and lowers AP.
+        self.test_conf = 0.01
         self.nmsthre = 0.65
         
         # YOLOX Loss
@@ -87,6 +94,7 @@ class YOLOXBase(BaseConfig):
         # YOLOX Exp File
         # Path to a YOLOX-format experiment file (required for YOLOX training)
         self.yolox_exp_file = None
+        self.seed = 1
         
         # Auto-configure from data.yaml AFTER defaults are set
         # This allows data.yaml values to override the hardcoded defaults
@@ -156,8 +164,8 @@ class YOLOXBase(BaseConfig):
         Build and return the YOLOX model.
         Should be called after setting include_radar and process_distance.
         """
-        from yoloX.yolox.models import YOLOPAFPN, YOLOXHead
-        from custom_yolo import Customized_YOLOX, YOLOX_custom_distance_head
+        from yolox.models import YOLOPAFPN, YOLOXHead
+        from nerve.training.custom_yolo import Customized_YOLOX, YOLOX_custom_distance_head
         import torch.nn as nn
         
         def init_yolo(M):
@@ -186,6 +194,11 @@ class YOLOXBase(BaseConfig):
         
         return model
     
+    def default_random_size(self):
+        """Multi-scale range (multiples of 32 of the input height) centred on input_size."""
+        h = int(self.input_size[0]) // 32
+        return (max(1, h - self.multiscale_range), h + self.multiscale_range)
+
     def to_dict(self) -> dict:
         """Convert config to dictionary for YOLOX training."""
         return {
@@ -208,6 +221,8 @@ class YOLOXBase(BaseConfig):
             
             # Training
             'epochs': self.epochs,
+            'pretrained': self.pretrained,
+            'basic_lr_per_img': self.basic_lr_per_img,
             'batch_size': self.batch_size,
             'input_size': self.input_size,
             'test_size': self.test_size,
@@ -224,7 +239,7 @@ class YOLOXBase(BaseConfig):
             'mosaic_prob': self.mosaic_prob,
             'mixup_prob': self.mixup_prob,
             'mosaic_scale': self.mosaic_scale,
-            'random_size': self.random_size,
+            'random_size': self.random_size if self.random_size is not None else self.default_random_size(),
             'flip_prob': self.flip_prob,
             'hsv_prob': self.hsv_prob,
             

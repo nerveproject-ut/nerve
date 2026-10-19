@@ -384,7 +384,8 @@ class Module(pl.LightningModule):
             div_factor=scheduler_params.div_factor,
             final_div_factor=final_div_factor_pytorch,
             total_steps=total_steps,
-            pct_start=scheduler_params.pct_start,
+            # OneCycleLR divides by zero if the warm-up is shorter than 2 steps (short runs)
+            pct_start=max(scheduler_params.pct_start, 2 / total_steps),
             cycle_momentum=False,
             anneal_strategy='linear')
         lr_scheduler_config = {

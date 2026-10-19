@@ -17,7 +17,7 @@ Typical usage::
     from nerve.radar.cache import build_cache
 
     build_cache("/data/sessions/2023-12-15_15-02-22/ti_radar",
-                backend_name="pycore",
+                backend_name="my_backend",
                 include_range_doppler=True)
 
 The cache file is written atomically as ``radar_cache.h5`` inside the
@@ -45,6 +45,7 @@ def build_cache(
     include_range_doppler: bool = True,
     force: bool = False,
     progress_callback: Optional[Callable[[int, int], None]] = None,
+    source_label: Optional[str] = None,
 ) -> Path:
     """Build a ``radar_cache.h5`` inside the given recording directory.
 
@@ -60,6 +61,8 @@ def build_cache(
         force: Overwrite any existing cache at the target path.
         progress_callback: Optional callable taking ``(current, total)``
             for progress reporting.
+        source_label: Value stored in the ``source_backend`` attribute
+            for traceability. Defaults to the backend name.
 
     Returns:
         Path to the generated cache file.
@@ -111,8 +114,8 @@ def build_cache(
     else:
         if not candidate_names:
             raise RuntimeError(
-                "No source radar backend is available. Install one (e.g. "
-                "pycore via the proprietary DSP library) or pass "
+                "No source radar backend is available. Register one "
+                "(see nerve.radar.register_backend) or pass "
                 "backend_name explicitly."
             )
         chosen_name = candidate_names[0]
@@ -156,7 +159,7 @@ def build_cache(
             f.attrs["format_version"] = FORMAT_VERSION
             f.attrs["num_frames"] = int(num_frames)
             f.attrs["frame_period_s"] = float(frame_period)
-            f.attrs["source_backend"] = str(chosen_name)
+            f.attrs["source_backend"] = str(source_label or chosen_name)
             f.attrs["point_cloud_dim"] = int(pc_dim)
 
             pc_group = f.create_group("point_clouds")
@@ -169,6 +172,7 @@ def build_cache(
                     chunks=(1,) + rd_shape,
                     compression="gzip",
                     compression_opts=4,
+                    shuffle=True,
                 )
             else:
                 rd_dataset = None
@@ -240,4 +244,5 @@ def _write_frame_pc(
         data=pc.astype(np.float32, copy=False),
         compression="gzip",
         compression_opts=4,
+        shuffle=True,
     )

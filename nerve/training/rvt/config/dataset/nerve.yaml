@@ -1,0 +1,19 @@
+defaults:
+  - base
+
+name: nerve
+path: ???  # Must be provided via command line or experiment config
+ev_repr_name: 'stacked_histogram_dt=50_nbins=10'
+sequence_length: 11
+resolution_hw:
+  - 288
+  - 384
+downsample_by_factor_2: false
+only_load_end_labels: false
+
+# NERVE-specific settings
+# Distance estimation support (optional)
+has_distance: false
+include_radar: false
+
+

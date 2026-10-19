@@ -1,0 +1,59 @@
+
+# ── Python build & cache ──
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+*.egg
+dist/
+build/
+*.so
+
+# ── Jupyter notebook checkpoints ──
+.ipynb_checkpoints/
+
+# ── IDE / editor ──
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# ── Environment ──
+.env
+.venv/
+venv/
+
+# ── Experiment tracking (wandb, runs, logs) ──
+wandb/
+**/runs/
+*.log
+NERVE-RVT/*
+
+# ── Large binary files not for distribution ──
+*.pt
+*.pth
+*.onnx
+*.mp4
+*.ckpt
+
+# ── Session data (17 GB example session bundled in walkthroughs) ──
+walkthroughs/2023-12-04_11-58-25/
+
+# ── SLURM / job output ──
+*.out
+
+# ── Miscellaneous ──
+camera_ready.pdf
+walkthroughs/example_input_video/output/
+nerve/training/rvt/outputs/
+
+# ── Vendored YOLOX fork: artefacts not needed for training ──
+# 29 MB COCO test-dev annotations file shipped by upstream YOLOX; nerve does
+# not use it. Excluded so that re-syncs from upstream do not re-introduce it.
+nerve/training/yoloX/yolox_testdev_2017.json
+nerve/training/yoloX/YOLOX_outputs/
+
+# ── Internal only: proprietary radar DSP library and local model weights ──
+third_party/
+weights/

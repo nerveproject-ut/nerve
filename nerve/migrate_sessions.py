@@ -6,8 +6,9 @@ For each extracted session under the data root:
 
 1. Move ``evk4_events.hdf5`` into ``prophesee/events.hdf5``
    (also moves ``evk4_events.bias`` into ``prophesee/`` if present).
-2. Convert the Infineon Position2Go radar data from the ``.rad`` file
-   into the radardb HDF5 format under ``infineon_radar/``.
+2. Convert the Infineon Position2Go frames in the ``.rad`` file that were
+   captured during the recording into the radardb HDF5 format under
+   ``infineon_radar/``.
 
 Both steps are **idempotent**: if a session already has the new layout,
 it is left untouched.
@@ -28,6 +29,7 @@ Usage::
 """
 
 import argparse
+import json
 import os
 import shutil
 import sys
@@ -96,7 +98,7 @@ def migrate_evk4(session: Path, *, dry_run: bool = False) -> list[str]:
 
 
 def migrate_infineon_radar(session: Path, *, dry_run: bool = False) -> list[str]:
-    """Convert .rad radar frames to radardb format under infineon_radar/."""
+    """Convert the .rad radar frames captured during the recording to radardb format under infineon_radar/."""
     actions = []
 
     rad_file = session / "radar_and_davis346_events.rad"
@@ -109,6 +111,15 @@ def migrate_infineon_radar(session: Path, *, dry_run: bool = False) -> list[str]
 
     if not rad_file.exists():
         actions.append("  [skip] no radar_and_davis346_events.rad found")
+        return actions
+
+    try:
+        meta = json.loads((session / "session_metadata.json").read_text(encoding="utf-8"))
+        available = meta["swe:DataRecord"]["sensors_available"].get("infineon_radar")
+    except Exception:
+        available = None
+    if available is False:
+        actions.append("  [skip] no Infineon frames were captured during this session")
         return actions
 
     actions.append(f"  convert {rad_file.name} -> infineon_radar/")
@@ -124,7 +135,10 @@ def migrate_infineon_radar(session: Path, *, dry_run: bool = False) -> list[str]
             output_dir=str(infineon_dir),
             verbose=False,
         )
-        actions.append(f"  [done] wrote {n_frames} Infineon radar frames")
+        if n_frames:
+            actions.append(f"  [done] wrote {n_frames} Infineon radar frames captured during the recording")
+        else:
+            actions.append("  [skip] none of the Infineon frames in the .rad file was captured during this recording")
     except Exception as e:
         actions.append(f"  [error] conversion failed: {e}")
 
